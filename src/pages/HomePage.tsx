@@ -111,6 +111,25 @@ export const HomePage: React.FC<Props> = ({
     ? formatEtTimestamp(scrubPoint.t, range, locale)
     : t.rangeLabels[range];
 
+  const topMovers = useMemo(() => {
+    const scored = positions.map((h) => {
+      const quote = quotes[h.symbol];
+      const last = quote?.last ?? h.averagePrice;
+      const prev = quote?.previousClose ?? last;
+      const pct = prev > 0 ? ((last - prev) / prev) * 100 : 0;
+      return { symbol: h.symbol, pct };
+    });
+    if (scored.length === 0) return { gainer: null, loser: null };
+    const ranked = [...scored].sort((a, b) => b.pct - a.pct || a.symbol.localeCompare(b.symbol));
+    const gainer = ranked[0];
+    if (ranked.length < 2) return { gainer, loser: null };
+    let loser = ranked[ranked.length - 1];
+    if (loser.symbol === gainer.symbol) {
+      loser = ranked[ranked.length - 2];
+    }
+    return { gainer, loser };
+  }, [positions, quotes]);
+
   const sortedHoldings = useMemo(() => {
     const qLower = query.trim().toLowerCase();
     return positions
@@ -277,6 +296,47 @@ export const HomePage: React.FC<Props> = ({
           ))}
         </div>
       </section>
+
+      {(topMovers.gainer || topMovers.loser) && (
+        <section className="top-mover-strip" data-testid="top-mover-strip" aria-label={locale === "zh" ? "今日领涨领跌" : "Top mover"}>
+          {topMovers.gainer && (
+            <button
+              type="button"
+              className="top-mover-card"
+              data-testid="top-mover-gainer"
+              data-symbol={topMovers.gainer.symbol}
+              data-pct={topMovers.gainer.pct.toFixed(4)}
+              onClick={() => navigate(`/stock/${topMovers.gainer!.symbol}`)}
+            >
+              <span className="top-mover-label">{locale === "zh" ? "今日领涨 ↗" : "Top mover ↗"}</span>
+              <span className="top-mover-bottom">
+                <span className="top-mover-sym">{topMovers.gainer.symbol}</span>
+                <span className={`top-mover-pct ${topMovers.gainer.pct >= 0 ? "up" : "down"}`}>
+                  {formatSignedPct(topMovers.gainer.pct)}
+                </span>
+              </span>
+            </button>
+          )}
+          {topMovers.loser && (
+            <button
+              type="button"
+              className="top-mover-card"
+              data-testid="top-mover-loser"
+              data-symbol={topMovers.loser.symbol}
+              data-pct={topMovers.loser.pct.toFixed(4)}
+              onClick={() => navigate(`/stock/${topMovers.loser!.symbol}`)}
+            >
+              <span className="top-mover-label">{locale === "zh" ? "今日领跌 ↗" : "Top mover ↗"}</span>
+              <span className="top-mover-bottom">
+                <span className="top-mover-sym">{topMovers.loser.symbol}</span>
+                <span className={`top-mover-pct ${topMovers.loser.pct >= 0 ? "up" : "down"}`}>
+                  {formatSignedPct(topMovers.loser.pct)}
+                </span>
+              </span>
+            </button>
+          )}
+        </section>
+      )}
 
       <section className="positions-section" ref={positionsRef}>
         <div className="section-head">

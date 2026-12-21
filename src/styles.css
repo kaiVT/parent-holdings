@@ -763,3 +763,72 @@ input {
   color: var(--down);
   font-weight: 500;
 }
+
+.top-mover-strip {
+  margin-top: 18px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.top-mover-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 13px;
+  border-radius: 14px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  background: #fafafa;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 80ms ease, background 80ms ease;
+}
+
+.top-mover-card:active {
+  transform: scale(0.985);
+  background: #f2f2f4;
+}
+
+.top-mover-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.top-mover-bottom {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.top-mover-sym {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.top-mover-pct {
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.positions-section {
+  margin-top: 22px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .top-mover-card {
+    background: #1c1c1e;
+    border-color: #2c2c2e;
+  }
+  .top-mover-card:active {
+    background: #2c2c2e;
+  }
+}
