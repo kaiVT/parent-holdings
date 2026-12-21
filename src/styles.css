@@ -765,19 +765,19 @@ input {
 }
 
 .top-mover-strip {
-  margin-top: 18px;
+  margin-top: 12px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
 .top-mover-card {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px 13px;
-  border-radius: 14px;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 11px;
   border: 1px solid rgba(0, 0, 0, 0.08);
   background: #fafafa;
   text-align: left;
@@ -791,7 +791,8 @@ input {
 }
 
 .top-mover-label {
-  font-size: 13px;
+  font-size: 11.5px;
+  line-height: 1.2;
   font-weight: 500;
   color: var(--muted);
   white-space: nowrap;
@@ -801,26 +802,28 @@ input {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
 .top-mover-sym {
-  font-size: 17px;
+  font-size: 14px;
+  line-height: 1.2;
   font-weight: 700;
   color: var(--ink);
   letter-spacing: -0.01em;
 }
 
 .top-mover-pct {
-  font-size: 16px;
+  font-size: 13.5px;
+  line-height: 1.2;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .positions-section {
-  margin-top: 22px;
+  margin-top: 16px;
 }
 
 @media (prefers-color-scheme: dark) {

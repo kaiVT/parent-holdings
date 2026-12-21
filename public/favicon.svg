@@ -4,13 +4,12 @@
       <stop offset="0%" stop-color="#1B2A4A"/>
       <stop offset="100%" stop-color="#0A1224"/>
     </linearGradient>
-    <linearGradient id="goldB" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#F3D58A"/>
-      <stop offset="100%" stop-color="#C9A24E"/>
-    </linearGradient>
   </defs>
   <rect width="180" height="180" fill="url(#bgB)"/>
-  <rect x="16" y="16" width="148" height="148" rx="32" fill="none" stroke="#C9A24E" stroke-opacity="0.28" stroke-width="2"/>
-  <text x="90" y="94" text-anchor="middle" dominant-baseline="central" font-family="Noto Sans CJK SC, Noto Sans CJK, sans-serif" font-weight="700" font-size="96" fill="#FFFFFF">仓</text>
-  <rect x="70" y="146" width="40" height="4" rx="2" fill="url(#goldB)"/>
+  <!-- subtle inner rim -->
+  <rect x="14" y="14" width="152" height="152" rx="30" fill="none" stroke="#E5C068" stroke-opacity="0.22" stroke-width="2"/>
+  <!-- subtle warm gold accent dot -->
+  <circle cx="140" cy="40" r="6" fill="#E5C068"/>
+  <!-- crisp Chinese character 仓 -->
+  <text x="90" y="122" text-anchor="middle" fill="#FFFFFF" font-family="Noto Sans CJK SC, PingFang SC, sans-serif" font-size="94" font-weight="700" letter-spacing="-2">仓</text>
 </svg>
