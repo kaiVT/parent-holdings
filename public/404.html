@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Parent Holdings</title>
+    <script>
+      (function () {
+        var l = window.location;
+        var base = "/parent-holdings";
+        var path = l.pathname;
+        if (path.indexOf(base) === 0) {
+          var rest = path.slice(base.length) + l.search + l.hash;
+          try {
+            sessionStorage.setItem("ph_spa_redirect", rest || "/");
+          } catch (e) {}
+        }
+        l.replace(base + "/");
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -1,0 +1,272 @@
+import { ALL_SYMBOLS } from "../data/holdings";
+import type { RangeKey } from "../data/i18n";
+
+export interface Quote {
+  symbol: string;
+  last: number;
+  previousClose: number;
+  change: number;
+  changePct: number;
+  lastTime: string;
+  lastTimeDate: string;
+  marketStatus: string;
+}
+
+export interface PriceBar {
+  t: number; // UTC epoch ms
+  close: number;
+}
+
+export type CnbcChartKey = "1D" | "5D" | "1Y" | "5Y";
+
+export function rangeToCnbcKey(range: RangeKey): CnbcChartKey {
+  if (range === "1D") return "1D";
+  if (range === "1W") return "5D";
+  if (range === "5Y") return "5Y";
+  // 1M, 3M, YTD, 1Y all slice accurately from CNBC 1Y (~2 years of daily bars)
+  return "1Y";
+}
+
+export function parseNum(v: unknown): number {
+  if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
+  if (typeof v !== "string") return NaN;
+  const cleaned = v.replace(/[$,%+\s,]/g, "");
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function mapLimit<T, R>(
+  items: T[],
+  limit: number,
+  staggerMs: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let idx = 0;
+  async function worker(workerIndex: number) {
+    if (staggerMs > 0 && workerIndex > 0) {
+      await sleep(workerIndex * staggerMs);
+    }
+    while (idx < items.length) {
+      const i = idx++;
+      out[i] = await fn(items[i]);
+      if (staggerMs > 0) await sleep(staggerMs);
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, (_, w) => worker(w))
+  );
+  return out;
+}
+
+const chartCache = new Map<string, PriceBar[]>();
+const inFlightCache = new Map<string, Promise<{ bars: PriceBar[]; isFallback: boolean }>>();
+let fallbackHistoryPromise: Promise<Record<string, Record<string, [number, number][]>> | null> | null = null;
+let fallbackRangesCache: Record<string, Record<string, [number, number][]>> | null = null;
+
+async function loadFallbackHistory() {
+  if (!fallbackHistoryPromise) {
+    fallbackHistoryPromise = fetch(`${import.meta.env.BASE_URL}fallback-history.json`, { cache: "force-cache" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+      const ranges = j && j.ranges ? j.ranges : null;
+      if (ranges) fallbackRangesCache = ranges;
+      return ranges;
+    })
+      .catch(() => null);
+  }
+  return fallbackHistoryPromise;
+}
+
+export async function fetchQuotes(
+  symbols: string[] = ALL_SYMBOLS
+): Promise<{ quotes: Record<string, Quote>; isFallback: boolean; fetchedAt: number }> {
+  const url =
+    `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
+      symbols.join("|")
+    )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json`;
+
+  try {
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    const rawList = json?.FormattedQuoteResult?.FormattedQuote;
+    const arr = Array.isArray(rawList) ? rawList : rawList ? [rawList] : [];
+    const quotes: Record<string, Quote> = {};
+    for (const q of arr) {
+      const sym = String(q.symbol || "").toUpperCase();
+      if (!sym) continue;
+      const last = parseNum(q.last);
+      const prev = parseNum(q.previous_day_closing);
+      const chg = parseNum(q.change);
+      const pct = parseNum(q.change_pct);
+      const safeLast = Number.isFinite(last) && last > 0 ? last : prev;
+      const safePrev = Number.isFinite(prev) && prev > 0 ? prev : safeLast;
+      if (!Number.isFinite(safeLast) || safeLast <= 0) continue;
+      quotes[sym] = {
+        symbol: sym,
+        last: safeLast,
+        previousClose: safePrev,
+        change: Number.isFinite(chg) ? chg : safeLast - safePrev,
+        changePct: Number.isFinite(pct)
+          ? pct
+          : safePrev > 0
+          ? ((safeLast - safePrev) / safePrev) * 100
+          : 0,
+        lastTime: String(q.last_time || ""),
+        lastTimeDate: String(q.last_timedate || ""),
+        marketStatus: String(q.curmktstatus || ""),
+      };
+    }
+    if (Object.keys(quotes).length >= Math.min(symbols.length, 10)) {
+      return { quotes, isFallback: false, fetchedAt: Date.now() };
+    }
+    throw new Error("Incomplete quote response");
+  } catch {
+    const res = await fetch(`${import.meta.env.BASE_URL}fallback-quotes.json`, { cache: "no-cache" });
+    if (!res.ok) throw new Error("Both live and fallback quotes failed");
+    const json = await res.json();
+    return {
+      quotes: (json?.quotes || {}) as Record<string, Quote>,
+      isFallback: true,
+      fetchedAt: json?.fetchedAt ? Date.parse(json.fetchedAt) : Date.now(),
+    };
+  }
+}
+
+export function normalizeBars(rawBars: Array<{ tradeTimeinMills?: unknown; close?: unknown }>): PriceBar[] {
+  const map = new Map<number, number>();
+  for (const b of rawBars) {
+    const t = Number(b.tradeTimeinMills);
+    const c = parseNum(b.close);
+    if (Number.isFinite(t) && t > 0 && Number.isFinite(c) && c > 0) {
+      map.set(t, c);
+    }
+  }
+  return Array.from(map.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([t, close]) => ({ t, close }));
+}
+
+export async function fetchSymbolBars(
+  symbol: string,
+  cnbcKey: CnbcChartKey,
+  forceRefresh = false
+): Promise<{ bars: PriceBar[]; isFallback: boolean }> {
+  const cacheKey = `${cnbcKey}:${symbol}`;
+  if (!forceRefresh && chartCache.has(cacheKey)) {
+    return { bars: chartCache.get(cacheKey)!, isFallback: false };
+  }
+  if (!forceRefresh && inFlightCache.has(cacheKey)) {
+    return inFlightCache.get(cacheKey)!;
+  }
+
+  const promise = (async () => {
+    const url = `https://ts-api.cnbc.com/harmony/app/charts/${cnbcKey}.json?symbol=${encodeURIComponent(
+      symbol
+    )}`;
+
+    try {
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      const rawBars = json?.barData?.priceBars || [];
+      const bars = normalizeBars(rawBars);
+      if (bars.length > 0) {
+        chartCache.set(cacheKey, bars);
+        return { bars, isFallback: false };
+      }
+      throw new Error("Empty bars");
+    } catch {
+      const fb = await loadFallbackHistory();
+      const compact = fb?.[cnbcKey]?.[symbol] || [];
+      const bars: PriceBar[] = compact
+        .filter((p) => Array.isArray(p) && p.length >= 2 && p[1] > 0)
+        .map(([t, close]) => ({ t, close }))
+        .sort((a, b) => a.t - b.t);
+      if (bars.length > 0) {
+        chartCache.set(cacheKey, bars);
+      }
+      return { bars, isFallback: true };
+    } finally {
+      inFlightCache.delete(cacheKey);
+    }
+  })();
+
+  inFlightCache.set(cacheKey, promise);
+  return promise;
+}
+
+export async function fetchPortfolioBars(
+  symbols: string[],
+  range: RangeKey,
+  forceRefresh = false
+): Promise<{ barsBySymbol: Record<string, PriceBar[]>; isFallback: boolean }> {
+  const cnbcKey = rangeToCnbcKey(range);
+  let fallbackCount = 0;
+
+  // Gentle concurrency (3 + 30ms stagger) avoids Akamai WAF burst blocks on CNBC
+  const results = await mapLimit(symbols, 3, 30, async (sym) => {
+    const r = await fetchSymbolBars(sym, cnbcKey, forceRefresh);
+    if (r.isFallback) fallbackCount++;
+    return [sym, r.bars] as const;
+  });
+
+  const barsBySymbol: Record<string, PriceBar[]> = {};
+  for (const [sym, bars] of results) {
+    barsBySymbol[sym] = bars;
+  }
+
+  return {
+    barsBySymbol,
+    isFallback: fallbackCount > Math.floor(symbols.length / 2),
+  };
+}
+
+type FallbackRanges = Record<string, Record<string, [number, number][]>>;
+
+/** Preload same-origin fallback history into memory so range switches render instantly. */
+export function preloadFallbackHistory(): Promise<FallbackRanges | null> {
+  return loadFallbackHistory() as Promise<FallbackRanges | null>;
+}
+
+function compactToBars(compact: [number, number][] | undefined): PriceBar[] {
+  if (!compact) return [];
+  return compact
+    .filter((p) => Array.isArray(p) && p.length >= 2 && p[1] > 0)
+    .map(([t, close]) => ({ t, close }))
+    .sort((a, b) => a.t - b.t);
+}
+
+/** Synchronous read of already-preloaded fallback bars. Returns null until preload finishes. */
+export function peekFallbackPortfolioBars(
+  symbols: string[],
+  cnbcKey: CnbcChartKey
+): Record<string, PriceBar[]> | null {
+  if (!fallbackRangesCache) return null;
+  const bySymbol: Record<string, PriceBar[]> = {};
+  for (const sym of symbols) {
+    bySymbol[sym] = compactToBars(fallbackRangesCache[cnbcKey]?.[sym]);
+  }
+  return bySymbol;
+}
+
+export async function getFallbackPortfolioBars(
+  symbols: string[],
+  cnbcKey: CnbcChartKey
+): Promise<Record<string, PriceBar[]> | null> {
+  await loadFallbackHistory();
+  return peekFallbackPortfolioBars(symbols, cnbcKey);
+}
+
+export async function getFallbackSymbolBars(
+  symbol: string,
+  cnbcKey: CnbcChartKey
+): Promise<PriceBar[]> {
+  const fb = await loadFallbackHistory();
+  return compactToBars(fb?.[cnbcKey]?.[symbol]);
+}

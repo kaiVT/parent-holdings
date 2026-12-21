@@ -1,0 +1,21 @@
+{
+  "name": "Parent Holdings",
+  "short_name": "Parent Holdings",
+  "start_url": "/parent-holdings/",
+  "scope": "/parent-holdings/",
+  "display": "standalone",
+  "background_color": "#0A192F",
+  "theme_color": "#0A192F",
+  "icons": [
+    {
+      "src": "/parent-holdings/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/parent-holdings/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" width="180" height="180">
+  <defs>
+    <linearGradient id="bgB" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#1B2A4A"/>
+      <stop offset="100%" stop-color="#0A1224"/>
+    </linearGradient>
+    <linearGradient id="goldB" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F3D58A"/>
+      <stop offset="100%" stop-color="#C9A24E"/>
+    </linearGradient>
+  </defs>
+  <rect width="180" height="180" fill="url(#bgB)"/>
+  <rect x="16" y="16" width="148" height="148" rx="32" fill="none" stroke="#C9A24E" stroke-opacity="0.28" stroke-width="2"/>
+  <text x="90" y="94" text-anchor="middle" dominant-baseline="central" font-family="Noto Sans CJK SC, Noto Sans CJK, sans-serif" font-weight="700" font-size="96" fill="#FFFFFF">仓</text>
+  <rect x="70" y="146" width="40" height="4" rx="2" fill="url(#goldB)"/>
+</svg>

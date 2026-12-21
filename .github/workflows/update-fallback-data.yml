@@ -1,0 +1,39 @@
+name: Update Fallback Market Data
+
+on:
+  schedule:
+    # Every 15 minutes during US market hours (Mon-Fri, 13:00-21:59 UTC)
+    - cron: "*/15 13-21 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-fallback
+  cancel-in-progress: true
+
+jobs:
+  refresh-fallback:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Fetch CNBC fallback quotes & charts
+        run: node scripts/fetch-fallback.mjs
+
+      - name: Commit updated fallback JSON if changed
+        run: |
+          if [ -n "$(git status --porcelain public/fallback-quotes.json public/fallback-history.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add public/fallback-quotes.json public/fallback-history.json
+            git commit -m "chore: refresh fallback market data"
+            git push
+          fi
