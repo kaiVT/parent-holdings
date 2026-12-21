@@ -110,19 +110,42 @@ export const App: React.FC = () => {
     };
   }, [activeSymbols]);
 
-  // Always load 1D bars for home sparklines and 1D portfolio chart
+  // Load 1D bars and keep refreshing them so the intraday curve stays current.
+  // Quotes refresh every 60s; history must refresh too, otherwise the live dot
+  // is bridged back to a stale last bar.
   useEffect(() => {
     let cancelled = false;
-    fetchPortfolioBars(activeSymbols, "1D")
-      .then((res) => {
-        if (!cancelled) {
-          setBarsByKey((prev) => ({ ...prev, "1D": res.barsBySymbol }));
-          if (res.isFallback) setIsFallback(true);
-        }
-      })
-      .catch(() => {});
+    const load = (forceRefresh: boolean) => {
+      fetchPortfolioBars(activeSymbols, "1D", forceRefresh)
+        .then((res) => {
+          if (cancelled) return;
+          setBarsByKey((prev) => {
+            // If this refresh fell back but we already have live 1D bars, keep the live ones.
+            if (res.fallbackCount > 0 && prev["1D"] && res.fallbackCount < activeSymbols.length) {
+              const merged: Record<string, PriceBar[]> = { ...prev["1D"] };
+              for (const sym of activeSymbols) {
+                const incoming = res.barsBySymbol[sym] || [];
+                const existing = prev["1D"]?.[sym] || [];
+                const incomingLast = incoming[incoming.length - 1]?.t ?? 0;
+                const existingLast = existing[existing.length - 1]?.t ?? 0;
+                merged[sym] = incomingLast >= existingLast ? incoming : existing;
+              }
+              return { ...prev, "1D": merged };
+            }
+            if (res.fallbackCount === activeSymbols.length && prev["1D"]) {
+              return prev;
+            }
+            return { ...prev, "1D": res.barsBySymbol };
+          });
+          if (res.fallbackCount === 0) setIsFallback(false);
+        })
+        .catch(() => {});
+    };
+    load(false);
+    const timer = window.setInterval(() => load(true), 60_000);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
     };
   }, [activeSymbols]);
 
@@ -144,18 +167,25 @@ export const App: React.FC = () => {
   }, [neededKey, activeSymbols, fallbackByKey]);
 
   useEffect(() => {
-    if (neededKey === "1D" || hasLiveKey) return;
+    if (neededKey === "1D") return;
     let cancelled = false;
-    fetchPortfolioBars(activeSymbols, range)
-      .then((res) => {
-        if (!cancelled) {
-          setBarsByKey((prev) => ({ ...prev, [neededKey]: res.barsBySymbol }));
-          if (res.isFallback) setIsFallback(true);
-        }
-      })
-      .catch(() => {});
+    const load = (forceRefresh: boolean) => {
+      fetchPortfolioBars(activeSymbols, range, forceRefresh)
+        .then((res) => {
+          if (cancelled) return;
+          setBarsByKey((prev) => {
+            if (res.fallbackCount > 0 && prev[neededKey]) return prev;
+            return { ...prev, [neededKey]: res.barsBySymbol };
+          });
+          /* chart fallback is surfaced by the stale-history note, not the quote banner */
+        })
+        .catch(() => {});
+    };
+    if (!hasLiveKey) load(false);
+    const timer = window.setInterval(() => load(true), 60_000);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
     };
   }, [neededKey, hasLiveKey, activeSymbols, range]);
 

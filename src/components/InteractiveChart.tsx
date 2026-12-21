@@ -132,6 +132,16 @@ export const InteractiveChart: React.FC<Props> = ({
       data-baseline={series.baseline.toFixed(4)}
       data-final-value={series.currentValue.toFixed(4)}
       data-point-count={String(pts.length)}
+      data-first-t={String(pts[0]?.t ?? "")}
+      data-last-t={String(pts[pts.length - 1]?.t ?? "")}
+      data-stale-gap={series.staleGap ? "1" : "0"}
+      data-max-gap-min={String(
+        pts.reduce((max, p, i) => {
+          if (i === 0) return 0;
+          const gap = (p.t - pts[i - 1].t) / 60000;
+          return gap > max ? gap : max;
+        }, 0).toFixed(2)
+      )}
       data-min-value={Math.min(...values).toFixed(4)}
       data-max-value={Math.max(...values).toFixed(4)}
     >

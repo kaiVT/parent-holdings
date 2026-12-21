@@ -166,46 +166,55 @@ export async function fetchSymbolBars(
   }
 
   const promise = (async () => {
-    const url = `https://ts-api.cnbc.com/harmony/app/charts/${cnbcKey}.json?symbol=${encodeURIComponent(
+    const base = `https://ts-api.cnbc.com/harmony/app/charts/${cnbcKey}.json?symbol=${encodeURIComponent(
       symbol
     )}`;
 
-    try {
-      const res = await fetch(url, { cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      const rawBars = json?.barData?.priceBars || [];
-      const bars = normalizeBars(rawBars);
-      if (bars.length > 0) {
-        chartCache.set(cacheKey, bars);
-        return { bars, isFallback: false };
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const url = `${base}&_=${Date.now()}-${attempt}`;
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        const rawBars = json?.barData?.priceBars || [];
+        const bars = normalizeBars(rawBars);
+        if (bars.length > 0) {
+          chartCache.set(cacheKey, bars);
+          return { bars, isFallback: false };
+        }
+        throw new Error("Empty bars");
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 2) await sleep(250 * (attempt + 1));
       }
-      throw new Error("Empty bars");
-    } catch {
-      const fb = await loadFallbackHistory();
-      const compact = fb?.[cnbcKey]?.[symbol] || [];
-      const bars: PriceBar[] = compact
-        .filter((p) => Array.isArray(p) && p.length >= 2 && p[1] > 0)
-        .map(([t, close]) => ({ t, close }))
-        .sort((a, b) => a.t - b.t);
-      if (bars.length > 0) {
-        chartCache.set(cacheKey, bars);
-      }
-      return { bars, isFallback: true };
-    } finally {
-      inFlightCache.delete(cacheKey);
     }
+    void lastErr;
+
+    // Fallback is display-only. Never store it in the live chart cache,
+    // otherwise a transient CNBC failure would pin stale history forever.
+    const fb = await loadFallbackHistory();
+    const compact = fb?.[cnbcKey]?.[symbol] || [];
+    const bars: PriceBar[] = compact
+      .filter((p) => Array.isArray(p) && p.length >= 2 && p[1] > 0)
+      .map(([t, close]) => ({ t, close }))
+      .sort((a, b) => a.t - b.t);
+    return { bars, isFallback: true };
   })();
 
   inFlightCache.set(cacheKey, promise);
-  return promise;
+  try {
+    return await promise;
+  } finally {
+    inFlightCache.delete(cacheKey);
+  }
 }
 
 export async function fetchPortfolioBars(
   symbols: string[],
   range: RangeKey,
   forceRefresh = false
-): Promise<{ barsBySymbol: Record<string, PriceBar[]>; isFallback: boolean }> {
+): Promise<{ barsBySymbol: Record<string, PriceBar[]>; isFallback: boolean; fallbackCount: number }> {
   const cnbcKey = rangeToCnbcKey(range);
   let fallbackCount = 0;
 
@@ -224,6 +233,7 @@ export async function fetchPortfolioBars(
   return {
     barsBySymbol,
     isFallback: fallbackCount > Math.floor(symbols.length / 2),
+    fallbackCount,
   };
 }
 

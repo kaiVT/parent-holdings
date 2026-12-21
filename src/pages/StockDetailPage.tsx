@@ -69,21 +69,27 @@ export const StockDetailPage: React.FC<Props> = ({
         setLoading(false);
       }
     });
-    fetchSymbolBars(sym, cnbcKey)
-      .then((res) => {
-        if (!cancelled) {
-          if (res.bars.length > 0) {
+    const loadLive = (forceRefresh: boolean) => {
+      fetchSymbolBars(sym, cnbcKey, forceRefresh)
+        .then((res) => {
+          if (cancelled) return;
+          if (res.bars.length > 0 && !res.isFallback) {
             liveApplied = true;
+            setBars(res.bars);
+          } else if (res.bars.length > 0 && !liveApplied) {
             setBars(res.bars);
           }
           setLoading(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setLoading(false);
-      });
+        })
+        .catch(() => {
+          if (!cancelled) setLoading(false);
+        });
+    };
+    loadLive(false);
+    const timer = window.setInterval(() => loadLive(true), 60_000);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
     };
   }, [sym, range]);
 
@@ -217,6 +223,12 @@ export const StockDetailPage: React.FC<Props> = ({
           {locale === "zh" ? holding.plainZh : holding.plainEn}
         </p>
       </header>
+
+      {series?.staleGap && series.historyAsOf && (
+        <div className="fallback-banner" role="status" data-testid="stale-history-note">
+          {t.staleHistoryNotice(formatEtTimestamp(series.historyAsOf, "1D", locale))}
+        </div>
+      )}
 
       <section className="chart-section">
         <InteractiveChart

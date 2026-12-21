@@ -244,6 +244,12 @@ export const HomePage: React.FC<Props> = ({
             {t.fallbackNotice}
           </div>
         )}
+
+        {series?.staleGap && series.historyAsOf && (
+          <div className="fallback-banner" role="status" data-testid="stale-history-note">
+            {t.staleHistoryNotice(formatEtTimestamp(series.historyAsOf, "1D", locale))}
+          </div>
+        )}
       </header>
 
       <section className="chart-section">

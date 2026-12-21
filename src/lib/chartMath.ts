@@ -16,6 +16,9 @@ export interface ChartSeries {
   changePct: number;
   isUp: boolean;
   isIntradayProportional: boolean;
+  /** True when live quote is >20 min ahead of the last verified intraday bar. */
+  staleGap: boolean;
+  historyAsOf: number | null;
 }
 
 const etPartsFormatter = new Intl.DateTimeFormat("en-US", {
@@ -172,6 +175,8 @@ export function buildPortfolioSeries1D(
       changePct,
       isUp: change >= 0,
       isIntradayProportional: true,
+      staleGap: false,
+      historyAsOf: null,
     };
   }
 
@@ -237,10 +242,16 @@ export function buildPortfolioSeries1D(
     xFrac: clamp((finalT - openMs) / sessionSpan, 0, 1),
   };
 
-  if (points.length > 0 && Math.abs(points[points.length - 1].t - finalT) < 30_000) {
-    points[points.length - 1] = finalPoint;
-  } else {
-    points.push(finalPoint);
+  const lastHistT = points.length > 0 ? points[points.length - 1].t : lastBarT;
+  const gapMs = finalT - lastHistT;
+  const staleGap = points.length > 0 && gapMs > 20 * 60_000;
+
+  if (!staleGap) {
+    if (points.length > 0 && Math.abs(points[points.length - 1].t - finalT) < 30_000) {
+      points[points.length - 1] = finalPoint;
+    } else {
+      points.push(finalPoint);
+    }
   }
 
   const change = headlineTotal - baseline;
@@ -254,6 +265,8 @@ export function buildPortfolioSeries1D(
     changePct,
     isUp: change >= 0,
     isIntradayProportional: true,
+    staleGap,
+    historyAsOf: lastHistT,
   };
 }
 
@@ -338,13 +351,18 @@ export function buildPortfolioSeriesRange(
       rawPoints.push({ t, value: total });
     }
 
-    if (
-      rawPoints.length > 0 &&
-      Math.abs(rawPoints[rawPoints.length - 1].t - liveTimeMs) < 60_000
-    ) {
-      rawPoints[rawPoints.length - 1] = { t: liveTimeMs, value: headlineTotal };
-    } else {
-      rawPoints.push({ t: liveTimeMs, value: headlineTotal });
+    const lastWeekT = rawPoints.length > 0 ? rawPoints[rawPoints.length - 1].t : liveTimeMs;
+    const weekGapMs = liveTimeMs - lastWeekT;
+    const weekStale = rawPoints.length > 0 && weekGapMs > 20 * 60_000 && weekGapMs < 8 * 60 * 60_000;
+    if (!weekStale) {
+      if (
+        rawPoints.length > 0 &&
+        Math.abs(rawPoints[rawPoints.length - 1].t - liveTimeMs) < 60_000
+      ) {
+        rawPoints[rawPoints.length - 1] = { t: liveTimeMs, value: headlineTotal };
+      } else {
+        rawPoints.push({ t: liveTimeMs, value: headlineTotal });
+      }
     }
 
     const n = Math.max(rawPoints.length - 1, 1);
@@ -363,6 +381,8 @@ export function buildPortfolioSeriesRange(
       changePct,
       isUp: change >= 0,
       isIntradayProportional: false,
+      staleGap: weekStale,
+      historyAsOf: lastWeekT,
     };
   }
 
@@ -486,6 +506,8 @@ export function buildPortfolioSeriesRange(
     changePct,
     isUp: change >= 0,
     isIntradayProportional: false,
+    staleGap: false,
+    historyAsOf: points.length ? points[points.length - 1].t : null,
   };
 }
 
@@ -535,10 +557,14 @@ export function buildSparkline1D(
     sampled.push({ t: rth[i].t, v: rth[i].close });
   }
   const lastRth = rth[rth.length - 1];
+  const quoteMs = quote?.lastTime ? Date.parse(quote.lastTime) : Date.now();
+  const sparkGap = Number.isFinite(quoteMs) ? quoteMs - lastRth.t : 0;
+  const sparkStale = sparkGap > 20 * 60_000;
+  const endValue = sparkStale ? lastRth.close : last;
   if (sampled[sampled.length - 1]?.t !== lastRth.t) {
-    sampled.push({ t: lastRth.t, v: last });
+    sampled.push({ t: lastRth.t, v: endValue });
   } else {
-    sampled[sampled.length - 1] = { t: lastRth.t, v: last };
+    sampled[sampled.length - 1] = { t: lastRth.t, v: endValue };
   }
 
   const allVals = sampled.map((p) => p.v);
