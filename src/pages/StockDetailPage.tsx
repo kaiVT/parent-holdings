@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { holdingName, type BaseHolding } from "../data/holdings";
 import { COPY, RANGES, type Locale, type RangeKey } from "../data/i18n";
@@ -21,7 +21,6 @@ import {
   type PriceBar,
   type Quote,
 } from "../lib/market";
-import { barsMatchSession, expectedSessionDate } from "../lib/session";
 import { buildSingleStockSeries1DExtended } from "../lib/chartMath";
 import { useExtendedView } from "../lib/extendedView";
 import { formatClockEt } from "../lib/session";
@@ -68,9 +67,6 @@ export const StockDetailPage: React.FC<Props> = ({
   const [scrubPoint, setScrubPoint] = useState<ChartPoint | null>(null);
   const [editMode, setEditMode] = useState<EditMode | null>(null);
   const [themeOpen, setThemeOpen] = useState(false);
-  // #9: read inside the loader without restarting it.
-  const quotesRef = useRef(quotes);
-  quotesRef.current = quotes;
 
   // history.length also counts pages outside this app, so a directly opened link used to leave the site.
   // The router's own entry index is > 0 only when the previous entry is one of our pages.
@@ -95,12 +91,8 @@ export const StockDetailPage: React.FC<Props> = ({
     let liveApplied = false;
     const setBars = (bars: PriceBar[]) => setLoaded({ key: cnbcKey, sym, bars });
     setLoading(true);
-    // #9: fallback 1D bars are only shown when they belong to the session that should be shown now.
-    const fallbackOk = (bars: PriceBar[]) =>
-      cnbcKey !== "1D" || barsMatchSession(bars, expectedSessionDate(quotesRef.current));
-    let retry: number | undefined;
     getFallbackSymbolBars(sym, cnbcKey).then((fb) => {
-      if (!cancelled && !liveApplied && fb.length > 0 && fallbackOk(fb)) {
+      if (!cancelled && !liveApplied && fb.length > 0) {
         setBars(fb);
         setLoading(false);
       }
@@ -112,12 +104,8 @@ export const StockDetailPage: React.FC<Props> = ({
           if (res.bars.length > 0 && !res.isFallback) {
             liveApplied = true;
             setBars(res.bars);
-          } else if (res.bars.length > 0 && !liveApplied && fallbackOk(res.bars)) {
+          } else if (res.bars.length > 0 && !liveApplied) {
             setBars(res.bars);
-          }
-          if (res.isFallback && cnbcKey === "1D" && !liveApplied) {
-            window.clearTimeout(retry);
-            retry = window.setTimeout(() => loadLive(true), 10_000);
           }
           setLoading(false);
         })
@@ -130,7 +118,6 @@ export const StockDetailPage: React.FC<Props> = ({
     return () => {
       cancelled = true;
       window.clearInterval(timer);
-      window.clearTimeout(retry);
     };
   }, [sym, range]);
 
@@ -149,8 +136,6 @@ export const StockDetailPage: React.FC<Props> = ({
   const series = useMemo(() => {
     // Bars of the previous range or stock must not be drawn (or measured) as this one.
     if (!holding || !quote || !loaded || loaded.sym !== sym || loaded.key !== rangeToCnbcKey(range)) return null;
-    // #9: never draw 1D bars from another session (e.g. fallback shown before the quotes arrived).
-    if (range === "1D" && !barsMatchSession(loaded.bars, expectedSessionDate(quotes))) return null;
     if (range === "1W" && !dailyCloses) return null;
     if (range === "1D" && ext.showAfterHoursChart) {
       const lp = ext.latest[sym] ?? quote.last;
