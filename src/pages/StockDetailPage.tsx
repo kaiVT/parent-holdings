@@ -233,6 +233,9 @@ export const StockDetailPage: React.FC<Props> = ({
   const extChange = (ext.latest[sym] ?? closePrice) - closePrice;
   const extPct = closePrice > 0 ? (extChange / closePrice) * 100 : 0;
   const extUp = extChange >= 0;
+  // Without a series there is no baseline for this period (1W closes missing or still loading, history
+  // not loaded yet): show a dash instead of letting the day's change stand in for the period gain.
+  const periodUnavailable = range !== "1D" && !series;
   const isFlat = Math.abs(displayChange) < 1e-6 && Math.abs(displayPct) < 1e-4;
   const isUp = displayChange > 0;
 
@@ -302,8 +305,8 @@ export const StockDetailPage: React.FC<Props> = ({
         <div className="detail-change-wrap">
         <div className="detail-change-left">
         <div className="change-row">
-          <span className={`change-main ${isFlat ? "flat" : isUp ? "up" : "down"}`}>
-            {!isFlat && (
+          <span className={`change-main ${periodUnavailable ? "flat" : isFlat ? "flat" : isUp ? "up" : "down"}`}>
+            {!isFlat && !periodUnavailable && (
               <svg className="tri-icon" viewBox="0 0 10 8" aria-hidden="true">
                 {isUp ? (
                   <path d="M5 0.5L9.5 7.5H0.5L5 0.5Z" fill="currentColor" />
@@ -312,8 +315,10 @@ export const StockDetailPage: React.FC<Props> = ({
                 )}
               </svg>
             )}
-            <span>
-              {isFlat
+            <span data-testid="stock-change">
+              {periodUnavailable
+                ? "—"
+                : isFlat
                 ? "$0.00 (0.00%)"
                 : `${formatSignedMoney(displayChange)} (${formatSignedPct(displayPct)})`}
             </span>
