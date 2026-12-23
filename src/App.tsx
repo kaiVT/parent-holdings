@@ -16,6 +16,7 @@ import {
   type ThemePref,
 } from "./lib/storage";
 import {
+  fetchDailyCloses,
   fetchPortfolioBars,
   fetchQuotes,
   getFallbackPortfolioBars,
@@ -26,6 +27,7 @@ import {
   type PriceBar,
   type Quote,
 } from "./lib/market";
+import { weekSession } from "./lib/chartMath";
 import { HomePage } from "./pages/HomePage";
 import { StockDetailPage } from "./pages/StockDetailPage";
 
@@ -42,6 +44,8 @@ export const App: React.FC = () => {
   const [fallbackByKey, setFallbackByKey] = useState<
     Partial<Record<CnbcChartKey, Record<string, PriceBar[]>>>
   >({});
+  const [dailyCloses, setDailyCloses] = useState<{ key: string; bars: Record<string, PriceBar[]> } | null>(null);
+  const [weekMissing, setWeekMissing] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<number>(() => Date.now());
   const [isFallback, setIsFallback] = useState(false);
   const [focusTarget, setFocusTarget] = useState<"positions" | "search" | null>(null);
@@ -170,6 +174,33 @@ export const App: React.FC = () => {
     };
   }, [activeSymbols]);
 
+  // Official daily closes for the 1W baseline. Reloads only when a new session starts.
+  const week = useMemo(() => (Object.keys(quotes).length > 0 ? weekSession(quotes) : null), [quotes]);
+  const weekKey = week ? `${week.before}|${week.back}` : null;
+  useEffect(() => {
+    if (!week || !weekKey) return;
+    let cancelled = false;
+    let retry: number | undefined;
+    const load = () => {
+      fetchDailyCloses(activeSymbols, week)
+        .catch(() => null)
+        .then((res) => {
+          if (cancelled) return;
+          setWeekMissing(!res?.complete);
+          if (res?.complete) setDailyCloses({ key: weekKey, bars: res.bars });
+          else retry = window.setTimeout(load, 30_000);
+        });
+    };
+    load();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(retry);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- weekKey is the value of week
+  }, [weekKey, activeSymbols]);
+  // Until every close is in, 1W shows its loading state rather than a number that would change.
+  const weekCloses = dailyCloses && dailyCloses.key === weekKey ? dailyCloses.bars : null;
+
   // Load selected range's CNBC key on demand (cached per key). Fallback paints first.
   const neededKey = rangeToCnbcKey(range);
   const hasLiveKey = Boolean(barsByKey[neededKey]);
@@ -227,6 +258,8 @@ export const App: React.FC = () => {
               barsForRange={barsForRange}
               range={range}
               onRangeChange={setRange}
+              dailyCloses={weekCloses}
+              weekMissing={weekMissing}
               rangeLoading={rangeLoading}
               locale={locale}
               onLocaleChange={handleLocaleChange}
@@ -247,6 +280,8 @@ export const App: React.FC = () => {
             <StockDetailPage
               positions={positions}
               quotes={quotes}
+              dailyCloses={weekCloses}
+              weekMissing={weekMissing}
               locale={locale}
               onLocaleChange={handleLocaleChange}
               theme={theme}

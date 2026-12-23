@@ -1,5 +1,6 @@
 import { ALL_SYMBOLS } from "../data/holdings";
 import type { RangeKey } from "../data/i18n";
+import { dailyBarsReach, getEtParts, weekAnchorDate, type WeekSession } from "./chartMath";
 
 export interface Quote {
   symbol: string;
@@ -70,7 +71,7 @@ let fallbackRangesCache: Record<string, Record<string, [number, number][]>> | nu
 
 async function loadFallbackHistory() {
   if (!fallbackHistoryPromise) {
-    fallbackHistoryPromise = fetch(`${import.meta.env.BASE_URL}fallback-history.json`, { cache: "force-cache" })
+    fallbackHistoryPromise = fetch(`${import.meta.env.BASE_URL}fallback-history.json`, { cache: "no-cache" })
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
       const ranges = j && j.ranges ? j.ranges : null;
@@ -80,6 +81,23 @@ async function loadFallbackHistory() {
       .catch(() => null);
   }
   return fallbackHistoryPromise;
+}
+
+/**
+ * After-hours / overnight, CNBC rolls previous_day_closing onto today's close (prev === last)
+ * while keeping the session's real change. Derive the session baseline from that change.
+ */
+function sessionBaseline(last: number, prev: number, change: number, changePct: number): number {
+  const base = Number.isFinite(prev) && prev > 0 ? prev : last;
+  if (Math.abs(base - last) >= 1e-6) return base;
+  if (Number.isFinite(change) && Math.abs(change) > 1e-6) {
+    const derived = last - change;
+    return derived > 0 ? derived : base;
+  }
+  if (Number.isFinite(changePct) && Math.abs(changePct) > 1e-6 && changePct > -99.9) {
+    return last / (1 + changePct / 100);
+  }
+  return base;
 }
 
 export async function fetchQuotes(
@@ -107,23 +125,7 @@ export async function fetchQuotes(
       const safeLast = Number.isFinite(last) && last > 0 ? last : rawPrev;
       if (!Number.isFinite(safeLast) || safeLast <= 0) continue;
 
-      // After-hours / overnight, CNBC rolls previous_day_closing onto today's close
-      // (so rawPrev === safeLast) while keeping the session's real change & change_pct.
-      // Prioritize change / change_pct to derive the effective session baseline.
-      let effectivePrev = Number.isFinite(rawPrev) && rawPrev > 0 ? rawPrev : safeLast;
-      const prevCollapsed = Math.abs(effectivePrev - safeLast) < 1e-6;
-      if (prevCollapsed && Number.isFinite(rawChg) && Math.abs(rawChg) > 1e-6) {
-        const derived = safeLast - rawChg;
-        if (derived > 0) effectivePrev = derived;
-      } else if (
-        prevCollapsed &&
-        Number.isFinite(rawPct) &&
-        Math.abs(rawPct) > 1e-6 &&
-        rawPct > -99.9
-      ) {
-        const derived = safeLast / (1 + rawPct / 100);
-        if (derived > 0) effectivePrev = derived;
-      }
+      const effectivePrev = sessionBaseline(safeLast, rawPrev, rawChg, rawPct);
 
       const effectiveChange = Number.isFinite(rawChg) ? rawChg : safeLast - effectivePrev;
       const effectivePct = Number.isFinite(rawPct)
@@ -151,8 +153,13 @@ export async function fetchQuotes(
     const res = await fetch(`${import.meta.env.BASE_URL}fallback-quotes.json`, { cache: "no-cache" });
     if (!res.ok) throw new Error("Both live and fallback quotes failed");
     const json = await res.json();
+    const snapshot = (json?.quotes || {}) as Record<string, Quote>;
+    const quotes: Record<string, Quote> = {};
+    for (const [sym, q] of Object.entries(snapshot)) {
+      quotes[sym] = { ...q, previousClose: sessionBaseline(q.last, q.previousClose, q.change, q.changePct) };
+    }
     return {
-      quotes: (json?.quotes || {}) as Record<string, Quote>,
+      quotes,
       isFallback: true,
       fetchedAt: json?.fetchedAt ? Date.parse(json.fetchedAt) : Date.now(),
     };
@@ -300,6 +307,33 @@ export async function getFallbackSymbolBars(
 ): Promise<PriceBar[]> {
   const fb = await loadFallbackHistory();
   return compactToBars(fb?.[cnbcKey]?.[symbol]);
+}
+
+/**
+ * Daily closes used as the 1W reference. The same-origin snapshot is enough when it reaches the last closed
+ * session; otherwise ask CNBC. `complete` is false when a holding has no close for the agreed baseline day, so
+ * the caller can say so and retry instead of quietly measuring from another day.
+ */
+export async function fetchDailyCloses(
+  symbols: string[],
+  session: WeekSession
+): Promise<{ bars: Record<string, PriceBar[]>; complete: boolean }> {
+  const fb = await loadFallbackHistory();
+  let calendarKnown = false;
+  const pairs = await mapLimit(symbols, 3, 0, async (sym) => {
+    const snapshot = compactToBars(fb?.["1Y"]?.[sym]);
+    if (dailyBarsReach(snapshot, session.before)) {
+      calendarKnown = true;
+      return [sym, snapshot] as const;
+    }
+    const live = await fetchSymbolBars(sym, "1Y");
+    if (!live.isFallback) calendarKnown = true;
+    return [sym, live.bars] as const;
+  });
+  const bars = Object.fromEntries(pairs);
+  const anchorKey = weekAnchorDate(session, bars);
+  const covered = symbols.every((sym) => bars[sym].some((b) => getEtParts(b.t).dateKey === anchorKey));
+  return { bars, complete: calendarKnown && covered };
 }
 
 export function isUsMarketRegularHours(quotes?: Record<string, Quote>): boolean {

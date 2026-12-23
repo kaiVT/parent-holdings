@@ -9,6 +9,7 @@ import {
   formatShares,
   formatSignedMoney,
   formatSignedPct,
+  formatWeight,
   type ChartPoint,
 } from "../lib/chartMath";
 import { isUsMarketRegularHours, type PriceBar, type Quote } from "../lib/market";
@@ -23,6 +24,8 @@ interface Props {
   quotes: Record<string, Quote>;
   bars1D: Record<string, PriceBar[]>;
   barsForRange: Record<string, PriceBar[]> | null;
+  dailyCloses: Record<string, PriceBar[]> | null;
+  weekMissing: boolean;
   range: RangeKey;
   onRangeChange: (r: RangeKey) => void;
   rangeLoading: boolean;
@@ -86,6 +89,8 @@ export const HomePage: React.FC<Props> = ({
   quotes,
   bars1D,
   barsForRange,
+  dailyCloses,
+  weekMissing,
   range,
   onRangeChange,
   rangeLoading,
@@ -161,8 +166,9 @@ export const HomePage: React.FC<Props> = ({
 
   const series = useMemo(() => {
     if (Object.keys(quotes).length === 0 || !barsForRange) return null;
-    return buildPortfolioSeriesRange(range, positions, quotes, barsForRange);
-  }, [range, positions, quotes, barsForRange]);
+    if (range === "1W" && !dailyCloses) return null;
+    return buildPortfolioSeriesRange(range, positions, quotes, barsForRange, dailyCloses ?? {});
+  }, [range, positions, quotes, barsForRange, dailyCloses]);
 
   const liveTotal = useMemo(() => {
     let sum = 0;
@@ -244,6 +250,7 @@ export const HomePage: React.FC<Props> = ({
         return (
           item.holding.symbol.toLowerCase().includes(qLower) ||
           item.holding.name.toLowerCase().includes(qLower) ||
+          (item.holding.nameZh ?? "").toLowerCase().includes(qLower) ||
           item.holding.plainEn.toLowerCase().includes(qLower) ||
           item.holding.plainZh.toLowerCase().includes(qLower)
         );
@@ -439,6 +446,12 @@ export const HomePage: React.FC<Props> = ({
           </div>
         )}
 
+        {range === "1W" && !dailyCloses && weekMissing && (
+          <div className="fallback-banner" role="status" data-testid="week-missing-note">
+            {t.weekMissingNotice}
+          </div>
+        )}
+
         {series?.staleGap && series.historyAsOf && (
           <div className="fallback-banner" role="status" data-testid="stale-history-note">
             {t.staleHistoryNotice(formatEtTimestamp(series.historyAsOf, "1D", locale))}
@@ -468,7 +481,7 @@ export const HomePage: React.FC<Props> = ({
               className={`range-btn-v2${r === range ? " active" : ""}`}
               onClick={() => onRangeChange(r)}
             >
-              {r}
+              <span>{r}</span>
             </button>
           ))}
         </div>
@@ -556,8 +569,8 @@ export const HomePage: React.FC<Props> = ({
                     <div className="holding-sym-v2">{item.holding.symbol}</div>
                     <div className="holding-meta-v2">
                       {metric === "equity"
-                        ? `${formatShares(item.holding.quantity)} ${t.sharesUnit} · ${item.weightPct.toFixed(1)}%`
-                        : `${formatMoney(item.equity)} · ${item.weightPct.toFixed(1)}%`}
+                        ? `${formatShares(item.holding.quantity)} ${t.sharesUnit} · ${formatWeight(item.weightPct, 1)}`
+                        : `${formatMoney(item.equity)} · ${formatWeight(item.weightPct, 1)}`}
                     </div>
                   </div>
                   <div className="holding-spark-v2">

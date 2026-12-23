@@ -11,7 +11,6 @@ interface Props {
   holding: BaseHolding;
   currentPrice: number;
   locale: Locale;
-  onLocaleChange: (loc: Locale) => void;
   onConfirm: (nextQty: number, nextAvg: number) => void;
   onClose: () => void;
 }
@@ -22,7 +21,6 @@ export const EditPositionSheet: React.FC<Props> = ({
   holding,
   currentPrice,
   locale,
-  onLocaleChange,
   onConfirm,
   onClose,
 }) => {
@@ -56,6 +54,10 @@ export const EditPositionSheet: React.FC<Props> = ({
     Number.isFinite(txPrice) &&
     txPrice > 0;
 
+  // Shares are shown with at most 4 decimals, so typing the shown amount means "all of it".
+  const isFullReduce =
+    mode === "reduce" && deltaShares > 0 && formatShares(deltaShares) === formatShares(holding.quantity);
+
   let nextQty = holding.quantity;
   let nextAvg = holding.averagePrice;
 
@@ -65,7 +67,7 @@ export const EditPositionSheet: React.FC<Props> = ({
       nextAvg =
         (holding.quantity * holding.averagePrice + deltaShares * txPrice) / nextQty;
     } else {
-      nextQty = Math.max(0, holding.quantity - deltaShares);
+      nextQty = isFullReduce ? 0 : Math.max(0, holding.quantity - deltaShares);
       nextAvg = nextQty > 1e-8 ? holding.averagePrice : 0;
     }
   }
@@ -79,7 +81,7 @@ export const EditPositionSheet: React.FC<Props> = ({
       setError(t.errPositivePrice);
       return;
     }
-    if (mode === "reduce" && deltaShares > holding.quantity + 1e-8) {
+    if (mode === "reduce" && !isFullReduce && deltaShares > holding.quantity + 1e-8) {
       setError(t.errExceedsShares(formatShares(holding.quantity)));
       return;
     }
@@ -93,22 +95,6 @@ export const EditPositionSheet: React.FC<Props> = ({
         <div className="sheet-handle" />
         <div className="edit-sheet-header">
           <h3 className="edit-sheet-title">{title}</h3>
-          <div className="lang-segment" role="group" aria-label="Language">
-            <button
-              type="button"
-              className={locale === "en" ? "active" : ""}
-              onClick={() => onLocaleChange("en")}
-            >
-              English
-            </button>
-            <button
-              type="button"
-              className={locale === "zh" ? "active" : ""}
-              onClick={() => onLocaleChange("zh")}
-            >
-              中文
-            </button>
-          </div>
         </div>
 
         {step === "input" ? (

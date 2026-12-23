@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { COPY, type Locale, type RangeKey } from "../data/i18n";
-import type { ChartPoint, ChartSeries } from "../lib/chartMath";
+import {
+  buildAxisTicks,
+  formatEtTimestamp,
+  formatMoney,
+  type ChartPoint,
+  type ChartSeries,
+} from "../lib/chartMath";
 
 interface Props {
   series: ChartSeries | null;
@@ -14,7 +20,8 @@ interface Props {
 
 const VB_W = 350;
 const VB_H = 176;
-const PAD_TOP = 10;
+// Room for the one-line date/price bubble, so it never covers the curve.
+const PAD_TOP = 24;
 const PAD_BOT = 12;
 
 export const InteractiveChart: React.FC<Props> = ({
@@ -166,6 +173,7 @@ export const InteractiveChart: React.FC<Props> = ({
             <span>{t.axisClose}</span>
           </div>
         )}
+        {range !== "1D" && <div className="chart-axis chart-axis-ticks" aria-hidden="true" />}
       </div>
     );
   }
@@ -187,17 +195,22 @@ export const InteractiveChart: React.FC<Props> = ({
   }));
   coordsRef.current = coords;
 
-  const linePath = coords
-    .map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(2)},${c.y.toFixed(2)}`)
+  // One segment per trading session on 1W, a single segment everywhere else.
+  const breaks = [0, ...(series.sessionStarts ?? []), coords.length];
+  const segments = breaks
+    .slice(0, -1)
+    .map((start, i) => coords.slice(start, breaks[i + 1]))
+    .filter((seg) => seg.length > 1);
+  const toLine = (seg: typeof coords) =>
+    seg.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(2)},${c.y.toFixed(2)}`).join(" ");
+  const linePath = segments.map(toLine).join(" ");
+  const areaPath = segments
+    .map((seg) => `${toLine(seg)} L${seg[seg.length - 1].x.toFixed(2)},${vbH} L${seg[0].x.toFixed(2)},${vbH} Z`)
     .join(" ");
 
-  const firstCoord = coords[0];
   const lastCoord = coords[coords.length - 1];
   const baselineY = toY(series.baseline);
-
-  const areaPath = `${linePath} L${lastCoord.x.toFixed(2)},${vbH} L${firstCoord.x.toFixed(
-    2
-  )},${vbH} Z`;
+  const ticks = range === "1D" ? [] : buildAxisTicks(series, locale);
 
   const isFlat = Math.abs(series.currentValue - series.baseline) < 1e-6;
   const strokeColor = isFlat ? "var(--muted)" : series.isUp ? "var(--up)" : "var(--down)";
@@ -311,6 +324,19 @@ export const InteractiveChart: React.FC<Props> = ({
             }}
           />
         )}
+
+        {activeCoord && (
+          <div
+            className="chart-bubble"
+            data-testid="chart-bubble"
+            style={{
+              left: `clamp(var(--bubble-half), ${((activeCoord.x / VB_W) * 100).toFixed(2)}%, calc(100% - var(--bubble-half)))`,
+            }}
+          >
+            <span>{formatEtTimestamp(activeCoord.point.t, range, locale)}</span>
+            <strong>{formatMoney(activeCoord.point.value)}</strong>
+          </div>
+        )}
       </div>
 
       {range === "1D" ? (
@@ -320,7 +346,22 @@ export const InteractiveChart: React.FC<Props> = ({
           <span>{t.axisClose}</span>
         </div>
       ) : (
-        <div className="chart-axis chart-axis-spacer" aria-hidden="true" />
+        <div className="chart-axis chart-axis-ticks" data-testid="chart-ticks">
+          {ticks.map((tk) => (
+            <span
+              key={`${tk.label}-${tk.xFrac}`}
+              style={
+                tk.xFrac < 0.06
+                  ? { left: 0 }
+                  : tk.xFrac > 0.94
+                  ? { right: 0 }
+                  : { left: `${(tk.xFrac * 100).toFixed(2)}%`, transform: "translateX(-50%)" }
+              }
+            >
+              {tk.label}
+            </span>
+          ))}
+        </div>
       )}
     </div>
   );

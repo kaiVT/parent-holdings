@@ -19,6 +19,8 @@ export interface ChartSeries {
   /** True when live quote is >20 min ahead of the last verified intraday bar. */
   staleGap: boolean;
   historyAsOf: number | null;
+  /** Point indexes where a new trading session starts (1W only): the line breaks there instead of drawing a cliff. */
+  sessionStarts?: number[];
 }
 
 const etPartsFormatter = new Intl.DateTimeFormat("en-US", {
@@ -100,15 +102,81 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
+/**
+ * Before the open CNBC sends only a date ("2026-12-22"). Date.parse reads that as UTC midnight,
+ * which is the previous evening in New York, so treat it as that session's 4:00 PM close.
+ */
+function parseQuoteTime(raw: string): number {
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+  if (dateOnly) {
+    return etWallClockToEpoch(Number(dateOnly[1]), Number(dateOnly[2]), Number(dateOnly[3]), 16, 0);
+  }
+  return Date.parse(raw);
+}
+
 function parseQuoteTimeMs(quotes: Record<string, Quote>): number {
   let latest = 0;
   for (const q of Object.values(quotes)) {
     if (q.lastTime) {
-      const ms = Date.parse(q.lastTime);
+      const ms = parseQuoteTime(q.lastTime);
       if (Number.isFinite(ms) && ms > latest) latest = ms;
     }
   }
   return latest || Date.now();
+}
+
+function shiftDateKey(dateKey: string, days: number): string {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
+export interface WeekSession {
+  /** Closed sessions counted for the baseline are strictly before this date. */
+  before: string;
+  /** How many sessions back from `before` the baseline close is. */
+  back: number;
+}
+
+/**
+ * "Past week" is measured from the official close five trading sessions before the latest one.
+ * It depends only on the session date, never on which intraday bars happened to arrive.
+ */
+export function weekSession(quotes: Record<string, Quote>): WeekSession {
+  const et = getEtParts(parseQuoteTimeMs(quotes));
+  // Before the open the latest session is still the previous one.
+  return { before: et.dateKey, back: et.minutesOfDay < RTH_OPEN_MIN ? 6 : 5 };
+}
+
+/** True when no weekday is missing between the last daily bar and the session. */
+export function dailyBarsReach(bars: PriceBar[], before: string): boolean {
+  if (bars.length === 0) return false;
+  let day = shiftDateKey(getEtParts(bars[bars.length - 1].t).dateKey, 1);
+  while (day < before) {
+    const [y, m, d] = day.split("-").map(Number);
+    const weekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    if (weekday !== 0 && weekday !== 6) return false;
+    day = shiftDateKey(day, 1);
+  }
+  return true;
+}
+
+export function weekAnchorDate(session: WeekSession, dailyBySymbol: Record<string, PriceBar[]>): string {
+  const dates = new Set<string>();
+  for (const bars of Object.values(dailyBySymbol)) {
+    for (const b of bars.slice(-15)) {
+      const key = getEtParts(b.t).dateKey;
+      if (key < session.before) dates.add(key);
+    }
+  }
+  const sorted = Array.from(dates).sort();
+  return sorted[sorted.length - session.back] ?? sorted[0] ?? shiftDateKey(session.before, -7);
+}
+
+export function lastBarOnOrBefore(bars: PriceBar[], dateKey: string): PriceBar | null {
+  for (let i = bars.length - 1; i >= 0; i--) {
+    if (getEtParts(bars[i].t).dateKey <= dateKey) return bars[i];
+  }
+  return null;
 }
 
 function filterRthBars(bars: PriceBar[], dateKey?: string): PriceBar[] {
@@ -274,7 +342,8 @@ export function buildPortfolioSeriesRange(
   range: RangeKey,
   positions: BaseHolding[],
   quotes: Record<string, Quote>,
-  barsBySymbol: Record<string, PriceBar[]>
+  barsBySymbol: Record<string, PriceBar[]>,
+  dailyBySymbol: Record<string, PriceBar[]> = {}
 ): ChartSeries {
   if (range === "1D") {
     return buildPortfolioSeries1D(positions, quotes, barsBySymbol);
@@ -288,27 +357,25 @@ export function buildPortfolioSeriesRange(
   const liveTimeMs = parseQuoteTimeMs(quotes);
 
   if (range === "1W") {
-    // 5 trading sessions, regular trading hours only
-    const dateSet = new Set<string>();
+    // Baseline = official close five sessions before the latest one. CNBC samples its 5-minute bars on a
+    // different minute for each request, so the first bar of the window is not a stable reference.
+    const anchorKey = weekAnchorDate(weekSession(quotes), dailyBySymbol);
     const rthBySymbol: Record<string, PriceBar[]> = {};
+    const startPrice: Record<string, number> = {};
+    const timeSet = new Set<number>();
+    let anchorDate = "";
     for (const pos of positions) {
       const rth = filterRthBars(barsBySymbol[pos.symbol] || []);
-      rthBySymbol[pos.symbol] = rth;
-      for (const b of rth) {
-        dateSet.add(getEtParts(b.t).dateKey);
+      const daily = dailyBySymbol[pos.symbol] || [];
+      const anchorBar =
+        lastBarOnOrBefore(daily, anchorKey) ?? lastBarOnOrBefore(rth, anchorKey) ?? daily[0] ?? rth[0];
+      startPrice[pos.symbol] = anchorBar?.close ?? quotes[pos.symbol]?.previousClose ?? pos.averagePrice;
+      if (anchorBar) {
+        const dk = getEtParts(anchorBar.t).dateKey;
+        if (dk <= anchorKey && dk > anchorDate) anchorDate = dk;
       }
-    }
-    const allDates = Array.from(dateSet).sort();
-    const keepDates = new Set(allDates.slice(-5));
-
-    const timeSet = new Set<number>();
-    for (const pos of positions) {
-      rthBySymbol[pos.symbol] = rthBySymbol[pos.symbol].filter((b) =>
-        keepDates.has(getEtParts(b.t).dateKey)
-      );
-      for (const b of rthBySymbol[pos.symbol]) {
-        timeSet.add(b.t);
-      }
+      rthBySymbol[pos.symbol] = rth.filter((b) => getEtParts(b.t).dateKey > anchorKey);
+      for (const b of rthBySymbol[pos.symbol]) timeSet.add(b.t);
     }
 
     let times = Array.from(timeSet).sort((a, b) => a - b);
@@ -322,20 +389,14 @@ export function buildPortfolioSeriesRange(
       times = Array.from(bucketed.values()).sort((a, b) => a - b);
     }
 
-    const pointers: Record<string, number> = {};
-    const earliestClose: Record<string, number> = {};
-    for (const pos of positions) {
-      pointers[pos.symbol] = -1;
-      const symBars = rthBySymbol[pos.symbol];
-      const allSymBars = barsBySymbol[pos.symbol] || [];
-      earliestClose[pos.symbol] =
-        symBars[0]?.close ??
-        allSymBars[0]?.close ??
-        quotes[pos.symbol]?.previousClose ??
-        pos.averagePrice;
-    }
+    const [ay, am, ad] = (anchorDate || anchorKey).split("-").map(Number);
+    const baseline = positions.reduce((sum, pos) => sum + pos.quantity * startPrice[pos.symbol], 0);
+    const rawPoints: Array<{ t: number; value: number }> = [
+      { t: etWallClockToEpoch(ay, am, ad, 16, 0), value: baseline },
+    ];
 
-    const rawPoints: Array<{ t: number; value: number }> = [];
+    const pointers: Record<string, number> = {};
+    for (const pos of positions) pointers[pos.symbol] = -1;
     for (const t of times) {
       let total = 0;
       for (const pos of positions) {
@@ -345,32 +406,44 @@ export function buildPortfolioSeriesRange(
           idx++;
         }
         pointers[pos.symbol] = idx;
-        const price = idx >= 0 ? bars[idx].close : earliestClose[pos.symbol];
-        total += pos.quantity * price;
+        total += pos.quantity * (idx >= 0 ? bars[idx].close : startPrice[pos.symbol]);
       }
       rawPoints.push({ t, value: total });
     }
 
-    const lastWeekT = rawPoints.length > 0 ? rawPoints[rawPoints.length - 1].t : liveTimeMs;
-    const weekGapMs = liveTimeMs - lastWeekT;
-    const weekStale = rawPoints.length > 0 && weekGapMs > 20 * 60_000 && weekGapMs < 8 * 60 * 60_000;
+    // A quote stamped after 4:00 PM still carries the closing price, so it belongs at the close.
+    const liveEt = getEtParts(liveTimeMs);
+    const liveT =
+      liveEt.minutesOfDay > RTH_CLOSE_MIN
+        ? etWallClockToEpoch(liveEt.year, liveEt.month, liveEt.day, 16, 0)
+        : liveTimeMs;
+    const lastWeekT = rawPoints[rawPoints.length - 1].t;
+    const weekGapMs = liveT - lastWeekT;
+    const weekStale = times.length > 0 && weekGapMs > 20 * 60_000 && weekGapMs < 8 * 60 * 60_000;
     if (!weekStale) {
-      if (
-        rawPoints.length > 0 &&
-        Math.abs(rawPoints[rawPoints.length - 1].t - liveTimeMs) < 60_000
-      ) {
-        rawPoints[rawPoints.length - 1] = { t: liveTimeMs, value: headlineTotal };
+      if (times.length > 0 && weekGapMs < 60_000) {
+        rawPoints[rawPoints.length - 1] = { t: Math.max(liveT, lastWeekT), value: headlineTotal };
       } else {
-        rawPoints.push({ t: liveTimeMs, value: headlineTotal });
+        rawPoints.push({ t: liveT, value: headlineTotal });
       }
     }
 
-    const n = Math.max(rawPoints.length - 1, 1);
-    const points: ChartPoint[] = rawPoints.map((p, i) => ({
-      ...p,
-      xFrac: i / n,
-    }));
-    const baseline = points[0]?.value ?? headlineTotal;
+    const sessionStarts: number[] = [];
+    let prevKey = "";
+    rawPoints.forEach((p, i) => {
+      const dk = getEtParts(p.t).dateKey;
+      if (i > 0 && dk !== prevKey) sessionStarts.push(i);
+      prevKey = dk;
+    });
+    // Leave a little space where the market was closed overnight.
+    const gapSteps = Math.max(1, rawPoints.length * 0.012);
+    const starts = new Set(sessionStarts.slice(1));
+    const totalSteps = Math.max(rawPoints.length - 1 + starts.size * gapSteps, 1);
+    let step = -1;
+    const points: ChartPoint[] = rawPoints.map((p, i) => {
+      step += starts.has(i) ? 1 + gapSteps : 1;
+      return { ...p, xFrac: step / totalSteps };
+    });
     const change = headlineTotal - baseline;
     const changePct = baseline > 0 ? (change / baseline) * 100 : 0;
     return {
@@ -383,6 +456,7 @@ export function buildPortfolioSeriesRange(
       isIntradayProportional: false,
       staleGap: weekStale,
       historyAsOf: lastWeekT,
+      sessionStarts,
     };
   }
 
@@ -515,12 +589,15 @@ export function buildSingleStockSeries(
   range: RangeKey,
   holding: BaseHolding,
   quote: Quote | undefined,
-  bars: PriceBar[]
+  bars: PriceBar[],
+  dailyBars: PriceBar[] = []
 ): ChartSeries {
   const quotes: Record<string, Quote> = quote ? { [holding.symbol]: quote } : {};
   const singlePos: BaseHolding[] = [{ ...holding, quantity: 1 }];
   const barsBySymbol: Record<string, PriceBar[]> = { [holding.symbol]: bars };
-  return buildPortfolioSeriesRange(range, singlePos, quotes, barsBySymbol);
+  return buildPortfolioSeriesRange(range, singlePos, quotes, barsBySymbol, {
+    [holding.symbol]: dailyBars,
+  });
 }
 
 export function buildSparkline1D(
@@ -557,7 +634,7 @@ export function buildSparkline1D(
     sampled.push({ t: rth[i].t, v: rth[i].close });
   }
   const lastRth = rth[rth.length - 1];
-  const quoteMs = quote?.lastTime ? Date.parse(quote.lastTime) : Date.now();
+  const quoteMs = quote?.lastTime ? parseQuoteTime(quote.lastTime) : Date.now();
   const sparkGap = Number.isFinite(quoteMs) ? quoteMs - lastRth.t : 0;
   const sparkStale = sparkGap > 20 * 60_000;
   const endValue = sparkStale ? lastRth.close : last;
@@ -587,6 +664,52 @@ export function buildSparkline1D(
     baselineY: prev > 0 ? toY(prev) : 16,
     isUp,
   };
+}
+
+export interface AxisTick {
+  xFrac: number;
+  label: string;
+}
+
+/** Date ticks for every range except 1D (which has fixed 9:30 / 12:45 / 4:00 labels). */
+export function buildAxisTicks(series: ChartSeries, locale: Locale): AxisTick[] {
+  const pts = series.points;
+  if (pts.length < 2) return [];
+  const monthDay = (ms: number) => {
+    const p = getEtParts(ms);
+    return `${p.month}/${p.day}`;
+  };
+
+  if (series.sessionStarts?.length) {
+    const starts = series.sessionStarts;
+    const ticks: AxisTick[] = [];
+    starts.forEach((start, i) => {
+      const end = i + 1 < starts.length ? starts[i + 1] - 1 : pts.length - 1;
+      const xFrac = (pts[start].xFrac + pts[end].xFrac) / 2;
+      const prev = ticks[ticks.length - 1];
+      if (prev && xFrac - prev.xFrac < 0.11) return;
+      ticks.push({ xFrac, label: monthDay(pts[start].t) });
+    });
+    return ticks;
+  }
+
+  const spanDays = (pts[pts.length - 1].t - pts[0].t) / 86_400_000;
+  const monthYear = (ms: number) => {
+    const p = getEtParts(ms);
+    const yy = String(p.year).slice(2);
+    if (locale === "zh") return `${yy}年${p.month}月`;
+    const mon = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short" }).format(ms);
+    return `${mon} ’${yy}`;
+  };
+  const fmt = spanDays < 130 ? monthDay : monthYear;
+  const ticks: AxisTick[] = [];
+  for (let i = 0; i < 5; i++) {
+    const p = pts[Math.round(((pts.length - 1) * i) / 4)];
+    const label = fmt(p.t);
+    if (ticks.some((tk) => tk.label === label)) continue;
+    ticks.push({ xFrac: p.xFrac, label });
+  }
+  return ticks;
 }
 
 export function formatEtTimestamp(
@@ -696,5 +819,11 @@ export function formatSignedPct(n: number): string {
 
 export function formatShares(qty: number): string {
   if (Number.isInteger(qty)) return String(qty);
-  return Number(qty.toFixed(6)).toString();
+  return Number(qty.toFixed(4)).toString();
+}
+
+/** Portfolio weight; a real but tiny position reads "<0.1%" instead of "0.0%". */
+export function formatWeight(pct: number, digits: number): string {
+  if (pct > 0 && pct < 0.1) return "<0.1%";
+  return `${pct.toFixed(digits)}%`;
 }

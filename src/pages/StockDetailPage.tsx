@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import type { BaseHolding } from "../data/holdings";
+import { holdingName, type BaseHolding } from "../data/holdings";
 import { COPY, RANGES, type Locale, type RangeKey } from "../data/i18n";
 import {
   buildSingleStockSeries,
@@ -9,6 +9,7 @@ import {
   formatShares,
   formatSignedMoney,
   formatSignedPct,
+  formatWeight,
   type ChartPoint,
 } from "../lib/chartMath";
 import {
@@ -16,6 +17,7 @@ import {
   getFallbackSymbolBars,
   isUsMarketRegularHours,
   rangeToCnbcKey,
+  type CnbcChartKey,
   type PriceBar,
   type Quote,
 } from "../lib/market";
@@ -27,6 +29,8 @@ import type { ThemePref } from "../lib/storage";
 interface Props {
   positions: BaseHolding[];
   quotes: Record<string, Quote>;
+  dailyCloses: Record<string, PriceBar[]> | null;
+  weekMissing: boolean;
   locale: Locale;
   onLocaleChange: (loc: Locale) => void;
   theme: ThemePref;
@@ -38,6 +42,8 @@ interface Props {
 export const StockDetailPage: React.FC<Props> = ({
   positions,
   quotes,
+  dailyCloses,
+  weekMissing,
   locale,
   onLocaleChange,
   theme,
@@ -49,7 +55,7 @@ export const StockDetailPage: React.FC<Props> = ({
   const sym = symbol.toUpperCase();
 
   const [range, setRange] = useState<RangeKey>("1D");
-  const [bars, setBars] = useState<PriceBar[]>([]);
+  const [loaded, setLoaded] = useState<{ key: CnbcChartKey; sym: string; bars: PriceBar[] } | null>(null);
   const [loading, setLoading] = useState(true);
   const [scrubPoint, setScrubPoint] = useState<ChartPoint | null>(null);
   const [editMode, setEditMode] = useState<EditMode | null>(null);
@@ -76,6 +82,7 @@ export const StockDetailPage: React.FC<Props> = ({
     let cancelled = false;
     const cnbcKey = rangeToCnbcKey(range);
     let liveApplied = false;
+    const setBars = (bars: PriceBar[]) => setLoaded({ key: cnbcKey, sym, bars });
     setLoading(true);
     getFallbackSymbolBars(sym, cnbcKey).then((fb) => {
       if (!cancelled && !liveApplied && fb.length > 0) {
@@ -117,9 +124,11 @@ export const StockDetailPage: React.FC<Props> = ({
   }, [positions, quotes]);
 
   const series = useMemo(() => {
-    if (!holding) return null;
-    return buildSingleStockSeries(range, holding, quote, bars);
-  }, [range, holding, quote, bars]);
+    // Bars of the previous range or stock must not be drawn (or measured) as this one.
+    if (!holding || !quote || !loaded || loaded.sym !== sym || loaded.key !== rangeToCnbcKey(range)) return null;
+    if (range === "1W" && !dailyCloses) return null;
+    return buildSingleStockSeries(range, holding, quote, loaded.bars, dailyCloses?.[sym] ?? []);
+  }, [range, sym, holding, quote, loaded, dailyCloses]);
 
 
   if (!holding) {
@@ -242,7 +251,7 @@ export const StockDetailPage: React.FC<Props> = ({
 
       <header className="detail-header">
         <div className="eyebrow">{holding.symbol}</div>
-        <h1 className="detail-name">{holding.name}</h1>
+        <h1 className="detail-name">{holdingName(holding, locale)}</h1>
         <div className="big-value" data-testid="stock-price">
           {formatMoney(displayPrice)}
         </div>
@@ -272,6 +281,12 @@ export const StockDetailPage: React.FC<Props> = ({
         </p>
       </header>
 
+      {range === "1W" && !dailyCloses && weekMissing && (
+        <div className="fallback-banner" role="status" data-testid="week-missing-note">
+          {t.weekMissingNotice}
+        </div>
+      )}
+
       {series?.staleGap && series.historyAsOf && (
         <div className="fallback-banner" role="status" data-testid="stale-history-note">
           {t.staleHistoryNotice(formatEtTimestamp(series.historyAsOf, "1D", locale))}
@@ -299,7 +314,7 @@ export const StockDetailPage: React.FC<Props> = ({
               className={`range-btn ${r === range ? "active" : ""}`}
               onClick={() => setRange(r)}
             >
-              {r}
+              <span>{r}</span>
             </button>
           ))}
         </div>
@@ -334,7 +349,7 @@ export const StockDetailPage: React.FC<Props> = ({
           <div className="pos-cell">
             <span className="pos-label">{t.portfolioDiversity}</span>
             <span className="pos-val pos-diversity">
-              <span>{diversityPct.toFixed(2)}%</span>
+              <span>{formatWeight(diversityPct, 2)}</span>
               <svg className="donut-svg" viewBox="0 0 24 24" aria-hidden="true">
                 <circle
                   cx="12"
@@ -400,7 +415,6 @@ export const StockDetailPage: React.FC<Props> = ({
         holding={holding}
         currentPrice={livePrice}
         locale={locale}
-        onLocaleChange={onLocaleChange}
         onConfirm={(nextQty, nextAvg) => {
           onUpdatePosition(holding.symbol, nextQty, nextAvg);
           if (nextQty <= 1e-8) {

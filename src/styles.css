@@ -143,6 +143,14 @@ input {
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
+  position: relative;
+}
+
+/* Keep the small pill, extend the tap area to 44px. */
+.locale-capsule::after {
+  content: "";
+  position: absolute;
+  inset: -9px 0;
 }
 
 .loc-on {
@@ -276,12 +284,41 @@ input {
   font-variant-numeric: tabular-nums;
 }
 
-.chart-axis-spacer {
+.chart-axis-ticks {
+  position: relative;
   height: 16px;
 }
 
+.chart-axis-ticks span {
+  position: absolute;
+  top: 0;
+  white-space: nowrap;
+}
+
+.chart-bubble {
+  --bubble-half: 92px;
+  position: absolute;
+  top: -4px;
+  width: 184px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transform: translateX(-50%);
+  border-radius: 7px;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  z-index: 2;
+}
+
 .range-bar {
-  margin-top: 14px;
+  margin-top: 10px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -289,11 +326,10 @@ input {
 }
 
 .range-btn {
-  height: 36px;
-  min-width: 40px;
-  padding: 0 8px;
+  height: 44px;
+  min-width: 44px;
+  padding: 0;
   border: none;
-  border-radius: 9px;
   background: transparent;
   color: var(--down);
   font-size: 14px;
@@ -302,14 +338,18 @@ input {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.range-btn span {
+  padding: 8px;
+  border-radius: 9px;
   transition: background 120ms ease, color 120ms ease;
 }
 
-.range-btn.active {
+.range-btn.active span {
   background: var(--down);
   color: #ffffff;
-  min-width: 44px;
-  padding: 0 12px;
+  padding: 8px 12px;
 }
 
 .positions-section {
@@ -724,30 +764,6 @@ input {
   font-weight: 600;
 }
 
-.lang-segment {
-  display: inline-flex;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--seg-bg);
-}
-
-.lang-segment button {
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 600;
-  padding: 6px 12px;
-  border-radius: 8px;
-  cursor: pointer;
-}
-
-.lang-segment button.active {
-  background: var(--seg-active);
-  color: var(--ink);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-
 .edit-form {
   display: flex;
   flex-direction: column;
@@ -905,12 +921,12 @@ input {
 .top-actions-v2 {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 0;
 }
 
 .icon-action-btn {
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   border: none;
   border-radius: 50%;
   background: transparent;
@@ -951,7 +967,7 @@ input {
 .search-input-v2 {
   width: 100%;
   height: 36px;
-  padding: 0 30px 0 32px;
+  padding: 0 44px 0 32px;
   border: none;
   border-radius: 10px;
   background: var(--field);
@@ -966,11 +982,11 @@ input {
 
 .search-clear-v2 {
   position: absolute;
-  right: 5px;
+  right: 0;
   top: 50%;
   transform: translateY(-50%);
-  width: 24px;
-  height: 24px;
+  width: 44px;
+  height: 44px;
   border: none;
   border-radius: 50%;
   background: transparent;
@@ -986,7 +1002,9 @@ input {
   color: var(--ink);
   font-size: 13.5px;
   font-weight: 600;
-  padding: 4px 2px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 2px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1053,7 +1071,7 @@ input {
 }
 
 .range-bar-v2 {
-  margin-top: 8px;
+  margin-top: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1061,25 +1079,34 @@ input {
 }
 
 .range-btn-v2 {
+  height: 44px;
+  min-width: 44px;
   border: none;
   background: transparent;
   color: var(--muted);
   font-size: 12.5px;
   font-weight: 600;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.range-btn-v2 span {
   padding: 5px 9px;
   border-radius: 7px;
-  cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }
 
-.range-btn-v2.active {
+.range-btn-v2.active span {
   background: var(--ink);
   color: var(--bg);
 }
 
 /* 3-column hairline mover strip */
 .movers-strip-v2 {
-  margin-top: 14px;
+  margin-top: 6px;
   border-top: 0.5px solid var(--hairline);
   border-bottom: 0.5px solid var(--hairline);
   display: grid;
@@ -1167,7 +1194,11 @@ input {
 .sort-caption-btn {
   border: none;
   background: transparent;
-  padding: 2px 0;
+  min-width: 44px;
+  min-height: 44px;
+  margin: -11px 0;
+  padding: 0;
+  text-align: right;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--muted);
