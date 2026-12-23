@@ -21,6 +21,21 @@ export interface ChartSeries {
   historyAsOf: number | null;
   /** Point indexes where a new trading session starts (1W only): the line breaks there instead of drawing a cliff. */
   sessionStarts?: number[];
+  /** Index of the regular-session close when after-hours points follow it (1D, #8). */
+  extStart?: number;
+  /** x fraction of the close (divider) when the axis runs to the end of after-hours. */
+  closeFrac?: number;
+  closeMin?: number;
+  axisEndMin?: number;
+}
+
+export interface Extended1D {
+  closeMin: number;
+  extEndMin: number;
+  /** Last moment drawn: now during after-hours, the end of after-hours at night / weekends. */
+  drawUntilMs: number;
+  /** Latest price per symbol (extended price, or its most recent valid price). */
+  latest: Record<string, number>;
 }
 
 const etPartsFormatter = new Intl.DateTimeFormat("en-US", {
@@ -179,12 +194,12 @@ export function lastBarOnOrBefore(bars: PriceBar[], dateKey: string): PriceBar |
   return null;
 }
 
-function filterRthBars(bars: PriceBar[], dateKey?: string): PriceBar[] {
+function filterRthBars(bars: PriceBar[], dateKey?: string, closeMin: number = RTH_CLOSE_MIN): PriceBar[] {
   const out: PriceBar[] = [];
   for (const b of bars) {
     const p = getEtParts(b.t);
     if (dateKey && p.dateKey !== dateKey) continue;
-    if (p.minutesOfDay >= RTH_OPEN_MIN && p.minutesOfDay <= RTH_CLOSE_MIN) {
+    if (p.minutesOfDay >= RTH_OPEN_MIN && p.minutesOfDay <= closeMin) {
       out.push(b);
     }
   }
@@ -208,7 +223,8 @@ function findLatestRthDate(barsBySymbol: Record<string, PriceBar[]>): string | n
 export function buildPortfolioSeries1D(
   positions: BaseHolding[],
   quotes: Record<string, Quote>,
-  barsBySymbol: Record<string, PriceBar[]>
+  barsBySymbol: Record<string, PriceBar[]>,
+  closeMin: number = RTH_CLOSE_MIN
 ): ChartSeries {
   let baseline = 0;
   let headlineTotal = 0;
@@ -227,7 +243,7 @@ export function buildPortfolioSeries1D(
   if (!latestDate) {
     const nowEt = getEtParts(quoteTimeMs);
     const openMs = etWallClockToEpoch(nowEt.year, nowEt.month, nowEt.day, 9, 30);
-    const closeMs = etWallClockToEpoch(nowEt.year, nowEt.month, nowEt.day, 16, 0);
+    const closeMs = etWallClockToEpoch(nowEt.year, nowEt.month, nowEt.day, Math.floor(closeMin / 60), closeMin % 60);
     const endT = clamp(quoteTimeMs, openMs, closeMs);
     const xEnd = clamp((endT - openMs) / (closeMs - openMs), 0.02, 1);
     const change = headlineTotal - baseline;
@@ -250,14 +266,14 @@ export function buildPortfolioSeries1D(
 
   const [yStr, mStr, dStr] = latestDate.split("-");
   const openMs = etWallClockToEpoch(Number(yStr), Number(mStr), Number(dStr), 9, 30);
-  const closeMs = etWallClockToEpoch(Number(yStr), Number(mStr), Number(dStr), 16, 0);
+  const closeMs = etWallClockToEpoch(Number(yStr), Number(mStr), Number(dStr), Math.floor(closeMin / 60), closeMin % 60);
   const sessionSpan = closeMs - openMs;
 
   const rthBySymbol: Record<string, PriceBar[]> = {};
   const timeSet = new Set<number>();
 
   for (const pos of positions) {
-    const rth = filterRthBars(barsBySymbol[pos.symbol] || [], latestDate);
+    const rth = filterRthBars(barsBySymbol[pos.symbol] || [], latestDate, closeMin);
     rthBySymbol[pos.symbol] = rth;
     for (const b of rth) {
       timeSet.add(b.t);
@@ -343,10 +359,11 @@ export function buildPortfolioSeriesRange(
   positions: BaseHolding[],
   quotes: Record<string, Quote>,
   barsBySymbol: Record<string, PriceBar[]>,
-  dailyBySymbol: Record<string, PriceBar[]> = {}
+  dailyBySymbol: Record<string, PriceBar[]> = {},
+  closeMin: number = RTH_CLOSE_MIN
 ): ChartSeries {
   if (range === "1D") {
-    return buildPortfolioSeries1D(positions, quotes, barsBySymbol);
+    return buildPortfolioSeries1D(positions, quotes, barsBySymbol, closeMin);
   }
 
   let headlineTotal = 0;
@@ -365,7 +382,7 @@ export function buildPortfolioSeriesRange(
     const timeSet = new Set<number>();
     let anchorDate = "";
     for (const pos of positions) {
-      const rth = filterRthBars(barsBySymbol[pos.symbol] || []);
+      const rth = filterRthBars(barsBySymbol[pos.symbol] || [], undefined, closeMin);
       const daily = dailyBySymbol[pos.symbol] || [];
       const anchorBar =
         lastBarOnOrBefore(daily, anchorKey) ?? lastBarOnOrBefore(rth, anchorKey) ?? daily[0] ?? rth[0];
@@ -590,14 +607,25 @@ export function buildSingleStockSeries(
   holding: BaseHolding,
   quote: Quote | undefined,
   bars: PriceBar[],
-  dailyBars: PriceBar[] = []
+  dailyBars: PriceBar[] = [],
+  closeMin: number = RTH_CLOSE_MIN
 ): ChartSeries {
   const quotes: Record<string, Quote> = quote ? { [holding.symbol]: quote } : {};
   const singlePos: BaseHolding[] = [{ ...holding, quantity: 1 }];
   const barsBySymbol: Record<string, PriceBar[]> = { [holding.symbol]: bars };
   return buildPortfolioSeriesRange(range, singlePos, quotes, barsBySymbol, {
     [holding.symbol]: dailyBars,
-  });
+  }, closeMin);
+}
+
+export function buildSingleStockSeries1DExtended(
+  holding: BaseHolding,
+  quote: Quote | undefined,
+  bars: PriceBar[],
+  ext: Extended1D
+): ChartSeries {
+  const quotes: Record<string, Quote> = quote ? { [holding.symbol]: quote } : {};
+  return buildPortfolioSeries1DExtended([{ ...holding, quantity: 1 }], quotes, { [holding.symbol]: bars }, ext);
 }
 
 export function buildSparkline1D(
@@ -826,4 +854,86 @@ export function formatShares(qty: number): string {
 export function formatWeight(pct: number, digits: number): string {
   if (pct > 0 && pct < 0.1) return "<0.1%";
   return `${pct.toFixed(digits)}%`;
+}
+
+/**
+ * 1D series with the after-hours session appended (#8). The regular part is the unchanged 1D curve,
+ * scaled so the close sits at closeFrac of the width; after-hours points follow up to drawUntilMs,
+ * and the last point equals the latest-price total.
+ */
+export function buildPortfolioSeries1DExtended(
+  positions: BaseHolding[],
+  quotes: Record<string, Quote>,
+  barsBySymbol: Record<string, PriceBar[]>,
+  ext: Extended1D
+): ChartSeries {
+  const base = buildPortfolioSeries1D(positions, quotes, barsBySymbol, ext.closeMin);
+  const latestDate = findLatestRthDate(barsBySymbol);
+  if (!latestDate || base.points.length === 0) return base;
+  const [y, m, d] = latestDate.split("-").map(Number);
+  const openMs = etWallClockToEpoch(y, m, d, 9, 30);
+  const closeMs = etWallClockToEpoch(y, m, d, Math.floor(ext.closeMin / 60), ext.closeMin % 60);
+  const endMs = etWallClockToEpoch(y, m, d, Math.floor(ext.extEndMin / 60), ext.extEndMin % 60);
+  const span = endMs - openMs;
+  const closeFrac = (closeMs - openMs) / span;
+  const xOf = (t: number) => clamp((t - openMs) / span, 0, 1);
+
+  const points: ChartPoint[] = base.points.map((p) => ({ ...p, xFrac: p.xFrac * closeFrac }));
+  const lastReg = points[points.length - 1];
+  if (lastReg.t < closeMs - 60_000) {
+    points.push({ t: closeMs, value: base.currentValue, xFrac: closeFrac });
+  } else {
+    points[points.length - 1] = { ...lastReg, t: closeMs, value: base.currentValue, xFrac: closeFrac };
+  }
+  const extStart = points.length - 1;
+
+  const until = Math.min(ext.drawUntilMs, endMs);
+  const bySym: Record<string, PriceBar[]> = {};
+  const timeSet = new Set<number>();
+  for (const pos of positions) {
+    const bars = (barsBySymbol[pos.symbol] || []).filter((b) => {
+      const p = getEtParts(b.t);
+      return p.dateKey === latestDate && b.t > closeMs && b.t <= until && p.minutesOfDay <= ext.extEndMin;
+    });
+    bySym[pos.symbol] = bars;
+    for (const b of bars) timeSet.add(b.t);
+  }
+  const times = Array.from(timeSet).sort((a, b) => a - b);
+  const closePrice = (sym: string, avg: number) => quotes[sym]?.last ?? avg;
+  const ptr: Record<string, number> = {};
+  for (const pos of positions) ptr[pos.symbol] = -1;
+  for (const t of times) {
+    let total = 0;
+    for (const pos of positions) {
+      const bars = bySym[pos.symbol];
+      let idx = ptr[pos.symbol];
+      while (idx + 1 < bars.length && bars[idx + 1].t <= t) idx++;
+      ptr[pos.symbol] = idx;
+      const price = idx >= 0 ? bars[idx].close : closePrice(pos.symbol, pos.averagePrice);
+      total += pos.quantity * (price > 0 ? price : closePrice(pos.symbol, pos.averagePrice));
+    }
+    points.push({ t, value: total, xFrac: xOf(t) });
+  }
+
+  let latestTotal = 0;
+  for (const pos of positions) {
+    const p = ext.latest[pos.symbol];
+    latestTotal += pos.quantity * (Number.isFinite(p) && p > 0 ? p : closePrice(pos.symbol, pos.averagePrice));
+  }
+  const lastT = points[points.length - 1].t;
+  const finalT = Math.max(lastT, Math.min(Math.max(until, closeMs), endMs));
+  if (points.length - 1 > extStart && Math.abs(lastT - finalT) < 30_000) {
+    points[points.length - 1] = { t: finalT, value: latestTotal, xFrac: xOf(finalT) };
+  } else {
+    points.push({ t: finalT, value: latestTotal, xFrac: xOf(finalT) });
+  }
+
+  return {
+    ...base,
+    points,
+    extStart,
+    closeFrac,
+    closeMin: ext.closeMin,
+    axisEndMin: ext.extEndMin,
+  };
 }

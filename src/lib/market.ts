@@ -1,6 +1,6 @@
 import { ALL_SYMBOLS } from "../data/holdings";
 import type { RangeKey } from "../data/i18n";
-import { dailyBarsReach, getEtParts, weekAnchorDate, type WeekSession } from "./chartMath";
+import { dailyBarsReach, etWallClockToEpoch, getEtParts, weekAnchorDate, type WeekSession } from "./chartMath";
 
 export interface Quote {
   symbol: string;
@@ -11,6 +11,40 @@ export interface Quote {
   lastTime: string;
   lastTimeDate: string;
   marketStatus: string;
+  /** Extended-hours (pre/post) price from ExtendedMktQuote; kept apart from the regular `last`. */
+  extPrice?: number;
+  /** Epoch ms of the extended price. */
+  extTimeMs?: number;
+  extKind?: "pre" | "post";
+}
+
+export function stripExtended(quotes: Record<string, Quote>): Record<string, Quote> {
+  const out: Record<string, Quote> = {};
+  for (const [sym, q] of Object.entries(quotes)) {
+    const { extPrice: _p, extTimeMs: _t, extKind: _k, ...rest } = q;
+    void _p; void _t; void _k;
+    out[sym] = rest;
+  }
+  return out;
+}
+
+/**
+ * Extended quote time. Pre/post trades carry a full ISO last_time; a carried-over after-hours price
+ * (POST_MKT_PREV, e.g. HROW before its first pre-market trade) has a bare date and the clock in
+ * last_timedate ("7:46 PM EST").
+ */
+export function parseExtendedTime(lastTime: string, lastTimeDate: string): number {
+  const raw = (lastTime || "").trim();
+  if (/\dT\d/.test(raw)) {
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) ? ms : NaN;
+  }
+  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  const c = /(\d{1,2}):(\d{2})\s*([AP])\.?M/i.exec(lastTimeDate || "");
+  if (!d || !c) return NaN;
+  let h = Number(c[1]) % 12;
+  if (c[3].toUpperCase() === "P") h += 12;
+  return etWallClockToEpoch(Number(d[1]), Number(d[2]), Number(d[3]), h, Number(c[2]));
 }
 
 export interface PriceBar {
@@ -144,6 +178,16 @@ export async function fetchQuotes(
         lastTimeDate: String(q.last_timedate || ""),
         marketStatus: String(q.curmktstatus || ""),
       };
+      const ext = q.ExtendedMktQuote;
+      if (ext && typeof ext === "object") {
+        const extPrice = parseNum(ext.last);
+        const extTimeMs = parseExtendedTime(String(ext.last_time || ""), String(ext.last_timedate || ""));
+        if (Number.isFinite(extPrice) && extPrice > 0) {
+          quotes[sym].extPrice = extPrice;
+          quotes[sym].extTimeMs = extTimeMs;
+          quotes[sym].extKind = String(ext.type || "").toUpperCase().includes("PRE") ? "pre" : "post";
+        }
+      }
     }
     if (Object.keys(quotes).length >= Math.min(symbols.length, 10)) {
       return { quotes, isFallback: false, fetchedAt: Date.now() };

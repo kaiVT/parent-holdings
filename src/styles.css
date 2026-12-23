@@ -1284,3 +1284,40 @@ input {
 .down {
   color: var(--down);
 }
+
+/* After-hours (#8) */
+:root {
+  --extended-line: #a1a1a6;
+  --session-divider: rgba(0, 0, 0, 0.16);
+}
+[data-theme="dark"] {
+  --extended-line: #b8b8bd;
+  --session-divider: rgba(255, 255, 255, 0.24);
+}
+.chart-extended-line {
+  stroke: var(--extended-line);
+}
+.chart-session-divider {
+  stroke: var(--session-divider);
+}
+.chart-axis-extended {
+  height: 16px;
+}
+.change-row-ext {
+  margin-top: 3px;
+}
+.change-row-ext .tri-spacer {
+  visibility: hidden;
+}
+.detail-change-wrap {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+}
+.detail-change-left {
+  min-width: 0;
+}
+.detail-updated {
+  padding-bottom: 2px;
+}

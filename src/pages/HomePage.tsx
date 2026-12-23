@@ -13,6 +13,9 @@ import {
   type ChartPoint,
 } from "../lib/chartMath";
 import { isUsMarketRegularHours, type PriceBar, type Quote } from "../lib/market";
+import { buildPortfolioSeries1DExtended } from "../lib/chartMath";
+import { useExtendedView } from "../lib/extendedView";
+import { formatClockEt } from "../lib/session";
 import type { ThemePref } from "../lib/storage";
 import { InteractiveChart } from "../components/InteractiveChart";
 import { Sparkline } from "../components/Sparkline";
@@ -168,47 +171,74 @@ export const HomePage: React.FC<Props> = ({
     onClearFocusTarget?.();
   }, [focusTarget, onClearFocusTarget]);
 
+  const ext = useExtendedView(positions, quotes, bars1D, isFallback);
+  const ms = ext.state;
+
   const series = useMemo(() => {
     if (Object.keys(quotes).length === 0 || !barsForRange) return null;
     if (range === "1W" && !dailyCloses) return null;
-    return buildPortfolioSeriesRange(range, positions, quotes, barsForRange, dailyCloses ?? {});
-  }, [range, positions, quotes, barsForRange, dailyCloses]);
-
-  const liveTotal = useMemo(() => {
-    let sum = 0;
-    for (const pos of positions) {
-      const q = quotes[pos.symbol];
-      sum += pos.quantity * (q?.last ?? pos.averagePrice);
+    if (range === "1D" && ext.showAfterHoursChart) {
+      return buildPortfolioSeries1DExtended(positions, quotes, barsForRange, {
+        closeMin: ms.closeMin,
+        extEndMin: ms.extEndMin,
+        drawUntilMs: ms.phase === "post" ? ms.nowMs : ms.extEndMs,
+        latest: ext.latest,
+      });
     }
-    return sum;
-  }, [positions, quotes]);
+    const base = buildPortfolioSeriesRange(range, positions, quotes, barsForRange, dailyCloses ?? {}, ms.closeMin);
+    // Early-close day: label the 1D axis with the real close.
+    if (range === "1D" && ms.closeMin !== 960) return { ...base, closeMin: ms.closeMin };
+    return base;
+  }, [range, positions, quotes, barsForRange, dailyCloses, ext, ms]);
+
+  const liveTotal = ext.showExtended ? ext.latestTotal : ext.closeTotal;
   const hasQuotes = Object.keys(quotes).length > 0;
 
   const displayValue = scrubPoint
     ? scrubPoint.value
+    : ext.showExtended
+    ? liveTotal
     : series
     ? series.currentValue
     : liveTotal;
   const baseline = series?.baseline ?? displayValue;
-  const displayChange = displayValue - baseline;
-  const displayPct = baseline > 0 ? (displayChange / baseline) * 100 : 0;
-  const isUp = displayChange >= 0;
-
+  // Line 1 is the regular session (1D) or the period measured to the close (1W+), never the extended move.
+  const closeBasedChange =
+    range === "1D" ? ext.closeTotal - (series?.baseline ?? ext.prevTotal) : (series ? series.currentValue - series.baseline : 0);
+  const displayChange = scrubPoint || !series ? displayValue - baseline : closeBasedChange;
+  const pctBase = !scrubPoint && range !== "1D" && series ? series.baseline : baseline;
+  const displayPct = pctBase > 0 ? (displayChange / pctBase) * 100 : 0;
   const periodLabel = scrubPoint
     ? formatEtTimestamp(scrubPoint.t, range, locale)
     : t.rangeLabels[range];
+  const sessionIsToday = ms.sessionDate === ms.todayKey;
+  const line1Label = scrubPoint
+    ? periodLabel
+    : range === "1D"
+    ? sessionIsToday
+      ? t.rangeLabels["1D"]
+      : t.lastSession
+    : ext.showExtended
+    ? `${t.rangeLabels[range]} · ${t.toClose}`
+    : t.rangeLabels[range];
+  const extChange = ext.latestTotal - ext.closeTotal;
+  const extPct = ext.closeTotal > 0 ? (extChange / ext.closeTotal) * 100 : 0;
+  const extUp = extChange >= 0;
+  const isUp = displayChange >= 0;
+
 
   const enrichedHoldings = useMemo(() => {
     const totalEq = liveTotal > 0 ? liveTotal : 1;
     return positions.map((h) => {
       const quote = quotes[h.symbol];
-      const last = quote?.last ?? h.averagePrice;
-      const prev = quote?.previousClose ?? last;
+      const close = quote?.last ?? h.averagePrice;
+      const last = ext.latest[h.symbol] ?? close;
+      const prev = quote?.previousClose ?? close;
       const equity = h.quantity * last;
       const cost = h.quantity * h.averagePrice;
-      const perShareToday = quote ? quote.change : last - prev;
+      const perShareToday = quote ? quote.change : close - prev;
       const todayDollar = h.quantity * perShareToday;
-      const todayPct = quote ? quote.changePct : prev > 0 ? ((last - prev) / prev) * 100 : 0;
+      const todayPct = quote ? quote.changePct : prev > 0 ? ((close - prev) / prev) * 100 : 0;
       const totalDollar = equity - cost;
       const totalPct = cost > 0 ? (totalDollar / cost) * 100 : 0;
       const weightPct = (equity / totalEq) * 100;
@@ -224,7 +254,7 @@ export const HomePage: React.FC<Props> = ({
         totalPct,
       };
     });
-  }, [positions, quotes, liveTotal]);
+  }, [positions, quotes, liveTotal, ext]);
 
   const movers = useMemo(() => {
     if (enrichedHoldings.length === 0) {
@@ -262,10 +292,17 @@ export const HomePage: React.FC<Props> = ({
       .sort((a, b) => b.equity - a.equity);
   }, [enrichedHoldings, query]);
 
-  const marketOpen = isUsMarketRegularHours(quotes);
-  const [updatedLine1, updatedLine2] = marketOpen
+  const marketOpen = ms.phase === "regular" && isUsMarketRegularHours(quotes);
+  const closeClock =
+    ms.closeMin === 960 ? t.closeTime : `${formatClockEt(ms.closeMs, locale)}`;
+  const [updatedLine1, updatedLine2] = ext.showExtended
+    ? [
+        ext.extIsPre ? t.preMarketPrice : t.afterHoursPrice,
+        ext.extTimeMs ? formatClockEt(ext.extTimeMs, locale) : formatClockEt(ms.extEndMs, locale),
+      ]
+    : marketOpen
     ? formatCompactUpdatedLines(updatedAt, locale)
-    : [t.atClose, t.closeTime];
+    : [t.atClose, closeClock];
 
   const renderRightColumns = (item: (typeof enrichedHoldings)[number]) => {
     switch (metric) {
@@ -434,9 +471,26 @@ export const HomePage: React.FC<Props> = ({
                 </span>
               </span>
               <span className="change-period-v2" data-testid="headline-period">
-                {periodLabel}
+                {line1Label}
               </span>
             </div>
+            {ext.showExtended && (
+              <div className="change-row-v2 change-row-ext" data-testid="headline-extended">
+                <span className={`change-main-v2 ${extUp ? "up" : "down"}`}>
+                  <svg className="tri-icon" viewBox="0 0 10 8" aria-hidden="true">
+                    {extUp ? (
+                      <path d="M5 0.5L9.5 7.5H0.5L5 0.5Z" fill="currentColor" />
+                    ) : (
+                      <path d="M5 7.5L0.5 0.5H9.5L5 7.5Z" fill="currentColor" />
+                    )}
+                  </svg>
+                  <span>
+                    {formatSignedMoney(extChange)} ({formatSignedPct(extPct)})
+                  </span>
+                </span>
+                <span className="change-period-v2">{ext.extIsPre ? t.preMarket : t.afterHours}</span>
+              </div>
+            )}
           </div>
           <div className="updated-compact" data-testid="updated-time">
             <div>{updatedLine1}</div>
@@ -470,7 +524,7 @@ export const HomePage: React.FC<Props> = ({
           locale={locale}
           loading={rangeLoading}
           compact
-          showLiveDot={marketOpen}
+          showLiveDot={marketOpen && ms.phase === "regular"}
           onScrub={setScrubPoint}
         />
 

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { COPY, type Locale, type RangeKey } from "../data/i18n";
+import { formatMinuteOfDay } from "../lib/session";
 import {
   buildAxisTicks,
   formatEtTimestamp,
@@ -203,10 +204,20 @@ export const InteractiveChart: React.FC<Props> = ({
     .filter((seg) => seg.length > 1);
   const toLine = (seg: typeof coords) =>
     seg.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(2)},${c.y.toFixed(2)}`).join(" ");
-  const linePath = segments.map(toLine).join(" ");
-  const areaPath = segments
-    .map((seg) => `${toLine(seg)} L${seg[seg.length - 1].x.toFixed(2)},${vbH} L${seg[0].x.toFixed(2)},${vbH} Z`)
-    .join(" ");
+  // After-hours (#8): the grey part starts at the close; no fill under it.
+  const hasExt = range === "1D" && series.extStart !== undefined && series.extStart < coords.length - 1;
+  const extStart = hasExt ? (series.extStart as number) : -1;
+  const regCoords = hasExt ? coords.slice(0, extStart + 1) : coords;
+  const extCoords = hasExt ? coords.slice(extStart) : [];
+  const linePath = hasExt ? toLine(regCoords) : segments.map(toLine).join(" ");
+  const areaPath = hasExt
+    ? `${toLine(regCoords)} L${regCoords[regCoords.length - 1].x.toFixed(2)},${vbH} L${regCoords[0].x.toFixed(2)},${vbH} Z`
+    : segments
+        .map((seg) => `${toLine(seg)} L${seg[seg.length - 1].x.toFixed(2)},${vbH} L${seg[0].x.toFixed(2)},${vbH} Z`)
+        .join(" ");
+  const extPath = hasExt ? toLine(extCoords) : "";
+  const dividerX = hasExt ? toX(series.closeFrac ?? coords[extStart].point.xFrac) : 0;
+  const extendedAxis = range === "1D" && series.axisEndMin !== undefined;
 
   const lastCoord = coords[coords.length - 1];
   const baselineY = toY(series.baseline);
@@ -285,6 +296,17 @@ export const InteractiveChart: React.FC<Props> = ({
           />
 
           <path d={areaPath} fill={`url(#grad-${gradId})`} />
+          {hasExt && (
+            <line
+              x1={dividerX.toFixed(2)}
+              y1="0"
+              x2={dividerX.toFixed(2)}
+              y2={vbH}
+              className="chart-session-divider"
+              strokeWidth="1"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
           <path
             d={linePath}
             fill="none"
@@ -294,6 +316,18 @@ export const InteractiveChart: React.FC<Props> = ({
             strokeLinejoin="round"
             vectorEffect="non-scaling-stroke"
           />
+
+          {hasExt && (
+            <path
+              d={extPath}
+              fill="none"
+              className="chart-extended-line"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
 
           {activeCoord && (
             <line
@@ -315,7 +349,7 @@ export const InteractiveChart: React.FC<Props> = ({
             style={{
               left: `${(dotCoord.x / VB_W) * 100}%`,
               top: `${(dotCoord.y / vbH) * 100}%`,
-              backgroundColor: strokeColor,
+              backgroundColor: hasExt && activeCoord && scrubIdx !== null && scrubIdx > extStart ? "var(--extended-line)" : strokeColor,
               boxShadow: isFlat
                 ? "0 0 0 3px rgba(142, 142, 147, 0.18)"
                 : series.isUp
@@ -339,11 +373,24 @@ export const InteractiveChart: React.FC<Props> = ({
         )}
       </div>
 
-      {range === "1D" ? (
-        <div className="chart-axis">
+      {range === "1D" && extendedAxis ? (
+        <div className="chart-axis chart-axis-ticks chart-axis-extended" data-testid="chart-axis-1d">
+          <span style={{ left: 0 }}>{t.axisOpen}</span>
+          <span
+            style={{
+              left: `${((series.closeFrac ?? 0.619) * 100).toFixed(2)}%`,
+              transform: "translateX(-50%)",
+            }}
+          >
+            {formatMinuteOfDay(series.closeMin ?? 960, locale)}
+          </span>
+          <span style={{ right: 0 }}>{formatMinuteOfDay(series.axisEndMin ?? 1200, locale)}</span>
+        </div>
+      ) : range === "1D" ? (
+        <div className="chart-axis" data-testid="chart-axis-1d">
           <span>{t.axisOpen}</span>
-          <span>{t.axisMid}</span>
-          <span>{t.axisClose}</span>
+          <span>{series.closeMin !== undefined && series.closeMin !== 960 ? formatMinuteOfDay((570 + series.closeMin) / 2, locale) : t.axisMid}</span>
+          <span>{series.closeMin !== undefined ? formatMinuteOfDay(series.closeMin, locale) : t.axisClose}</span>
         </div>
       ) : (
         <div className="chart-axis chart-axis-ticks" data-testid="chart-ticks">

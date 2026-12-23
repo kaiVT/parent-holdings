@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import type { Locale, MetricKey, RangeKey } from "./data/i18n";
 import {
@@ -19,6 +19,7 @@ import {
   fetchDailyCloses,
   fetchPortfolioBars,
   fetchQuotes,
+  stripExtended,
   getFallbackPortfolioBars,
   peekFallbackPortfolioBars,
   preloadFallbackHistory,
@@ -48,6 +49,8 @@ export const App: React.FC = () => {
   const [weekMissing, setWeekMissing] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<number>(() => Date.now());
   const [isFallback, setIsFallback] = useState(false);
+  const liveQuotesSeen = useRef(false);
+  const quoteFallback = useRef(false);
   const [focusTarget, setFocusTarget] = useState<"positions" | "search" | null>(null);
 
   const positions = useMemo(() => applyOverlay(overlay), [overlay]);
@@ -103,9 +106,20 @@ export const App: React.FC = () => {
       try {
         const res = await fetchQuotes(activeSymbols);
         if (!cancelled) {
-          setQuotes(res.quotes);
-          setUpdatedAt(res.fetchedAt);
-          setIsFallback(res.isFallback);
+          if (res.isFallback) {
+            // Live quotes failed: drop every extended price. Keep the closes already loaded live
+            // instead of replacing them with the older snapshot.
+            if (liveQuotesSeen.current) setQuotes((prev) => stripExtended(prev));
+            else setQuotes(stripExtended(res.quotes));
+            quoteFallback.current = true;
+            setIsFallback(true);
+          } else {
+            liveQuotesSeen.current = true;
+            quoteFallback.current = false;
+            setQuotes(res.quotes);
+            setUpdatedAt(res.fetchedAt);
+            setIsFallback(false);
+          }
         }
       } catch {}
     };
@@ -162,7 +176,7 @@ export const App: React.FC = () => {
             }
             return { ...prev, "1D": res.barsBySymbol };
           });
-          if (res.fallbackCount === 0) setIsFallback(false);
+          if (res.fallbackCount === 0 && !quoteFallback.current) setIsFallback(false);
         })
         .catch(() => {});
     };
@@ -282,6 +296,8 @@ export const App: React.FC = () => {
               quotes={quotes}
               dailyCloses={weekCloses}
               weekMissing={weekMissing}
+              bars1D={bars1D}
+              isFallback={isFallback}
               locale={locale}
               onLocaleChange={handleLocaleChange}
               theme={theme}

@@ -21,6 +21,9 @@ import {
   type PriceBar,
   type Quote,
 } from "../lib/market";
+import { buildSingleStockSeries1DExtended } from "../lib/chartMath";
+import { useExtendedView } from "../lib/extendedView";
+import { formatClockEt } from "../lib/session";
 import { InteractiveChart } from "../components/InteractiveChart";
 import { EditPositionSheet, type EditMode } from "../components/EditPositionSheet";
 import { ThemeSheet } from "../components/ThemeSheet";
@@ -31,6 +34,8 @@ interface Props {
   quotes: Record<string, Quote>;
   dailyCloses: Record<string, PriceBar[]> | null;
   weekMissing: boolean;
+  bars1D: Record<string, PriceBar[]>;
+  isFallback: boolean;
   locale: Locale;
   onLocaleChange: (loc: Locale) => void;
   theme: ThemePref;
@@ -44,6 +49,8 @@ export const StockDetailPage: React.FC<Props> = ({
   quotes,
   dailyCloses,
   weekMissing,
+  bars1D,
+  isFallback,
   locale,
   onLocaleChange,
   theme,
@@ -123,12 +130,26 @@ export const StockDetailPage: React.FC<Props> = ({
     return sum;
   }, [positions, quotes]);
 
+  const ext = useExtendedView(positions, quotes, bars1D, isFallback);
+  const ms = ext.state;
+
   const series = useMemo(() => {
     // Bars of the previous range or stock must not be drawn (or measured) as this one.
     if (!holding || !quote || !loaded || loaded.sym !== sym || loaded.key !== rangeToCnbcKey(range)) return null;
     if (range === "1W" && !dailyCloses) return null;
-    return buildSingleStockSeries(range, holding, quote, loaded.bars, dailyCloses?.[sym] ?? []);
-  }, [range, sym, holding, quote, loaded, dailyCloses]);
+    if (range === "1D" && ext.showAfterHoursChart) {
+      const lp = ext.latest[sym] ?? quote.last;
+      return buildSingleStockSeries1DExtended(holding, quote, loaded.bars, {
+        closeMin: ms.closeMin,
+        extEndMin: ms.extEndMin,
+        drawUntilMs: ms.phase === "post" ? ms.nowMs : ms.extEndMs,
+        latest: { [sym]: lp },
+      });
+    }
+    const base = buildSingleStockSeries(range, holding, quote, loaded.bars, dailyCloses?.[sym] ?? [], ms.closeMin);
+    if (range === "1D" && ms.closeMin !== 960) return { ...base, closeMin: ms.closeMin };
+    return base;
+  }, [range, sym, holding, quote, loaded, dailyCloses, ext, ms]);
 
 
   if (!holding) {
@@ -154,25 +175,30 @@ export const StockDetailPage: React.FC<Props> = ({
     );
   }
 
-  const livePrice = quote?.last ?? holding.averagePrice;
+  const closePrice = quote?.last ?? holding.averagePrice;
+  const livePrice = ext.showExtended ? ext.latest[sym] ?? closePrice : closePrice;
   const prevClose = quote?.previousClose ?? livePrice;
 
-  const marketOpen = isUsMarketRegularHours(quotes);
-  const rawSeriesChange = (series?.currentValue ?? livePrice) - (series?.baseline ?? prevClose);
+  const marketOpen = ms.phase === "regular" && isUsMarketRegularHours(quotes);
+  const rawSeriesChange = (series?.currentValue ?? closePrice) - (series?.baseline ?? prevClose);
   const useQuoteClose1D =
     !scrubPoint &&
     range === "1D" &&
     quote != null &&
     (Math.abs(rawSeriesChange) < 1e-6 || Math.abs(quote.change) > 1e-6);
 
+  const baseline = series?.baseline ?? prevClose;
+  const regularDisplayPrice = useQuoteClose1D ? quote.last : series?.currentValue ?? closePrice;
+  // Outside regular hours the big price is the latest extended price (1D); longer ranges keep the close.
   const displayPrice = scrubPoint
     ? scrubPoint.value
-    : useQuoteClose1D
-    ? quote.last
-    : series?.currentValue ?? livePrice;
-  const baseline = series?.baseline ?? prevClose;
+    : ext.showExtended
+    ? livePrice
+    : regularDisplayPrice;
   const displayChange = scrubPoint
     ? scrubPoint.value - baseline
+    : ext.showExtended && range !== "1D" && series
+    ? series.currentValue - series.baseline
     : useQuoteClose1D
     ? quote.change
     : rawSeriesChange;
@@ -180,19 +206,36 @@ export const StockDetailPage: React.FC<Props> = ({
     ? baseline > 0
       ? (displayChange / baseline) * 100
       : 0
+    : ext.showExtended && range !== "1D" && series
+    ? series.baseline > 0
+      ? (displayChange / series.baseline) * 100
+      : 0
     : useQuoteClose1D
     ? quote.changePct
     : baseline > 0
     ? (displayChange / baseline) * 100
     : 0;
+  const closeClock = ms.closeMin === 960 ? t.closeTime : formatClockEt(ms.closeMs, locale);
+  const sessionIsToday = ms.sessionDate === ms.todayKey;
+  const periodLabel = scrubPoint
+    ? formatEtTimestamp(scrubPoint.t, range, locale)
+    : range === "1D"
+    ? ext.showExtended
+      ? sessionIsToday
+        ? t.rangeLabels["1D"]
+        : t.lastSession
+      : !marketOpen
+      ? `${t.atClose} · ${closeClock}`
+      : t.rangeLabels[range]
+    : ext.showExtended
+    ? `${t.rangeLabels[range]} · ${t.toClose}`
+    : t.rangeLabels[range];
+  const extChange = (ext.latest[sym] ?? closePrice) - closePrice;
+  const extPct = closePrice > 0 ? (extChange / closePrice) * 100 : 0;
+  const extUp = extChange >= 0;
   const isFlat = Math.abs(displayChange) < 1e-6 && Math.abs(displayPct) < 1e-4;
   const isUp = displayChange > 0;
 
-  const periodLabel = scrubPoint
-    ? formatEtTimestamp(scrubPoint.t, range, locale)
-    : range === "1D" && !marketOpen
-    ? `${t.atClose} · ${t.closeTime}`
-    : t.rangeLabels[range];
 
   const marketValue = holding.quantity * livePrice;
   const costBasis = holding.quantity * holding.averagePrice;
@@ -256,6 +299,8 @@ export const StockDetailPage: React.FC<Props> = ({
           {formatMoney(displayPrice)}
         </div>
 
+        <div className="detail-change-wrap">
+        <div className="detail-change-left">
         <div className="change-row">
           <span className={`change-main ${isFlat ? "flat" : isUp ? "up" : "down"}`}>
             {!isFlat && (
@@ -274,6 +319,31 @@ export const StockDetailPage: React.FC<Props> = ({
             </span>
           </span>
           <span className="change-period">{periodLabel}</span>
+        </div>
+        {ext.showExtended && (
+          <div className="change-row change-row-ext" data-testid="stock-extended">
+            <span className={`change-main ${extUp ? "up" : "down"}`}>
+              <svg className="tri-icon" viewBox="0 0 10 8" aria-hidden="true">
+                {extUp ? (
+                  <path d="M5 0.5L9.5 7.5H0.5L5 0.5Z" fill="currentColor" />
+                ) : (
+                  <path d="M5 7.5L0.5 0.5H9.5L5 7.5Z" fill="currentColor" />
+                )}
+              </svg>
+              <span>
+                {formatSignedMoney(extChange)} ({formatSignedPct(extPct)})
+              </span>
+            </span>
+            <span className="change-period">{ext.extIsPre ? t.preMarket : t.afterHours}</span>
+          </div>
+        )}
+        </div>
+        {ext.showExtended && (
+          <div className="updated-compact detail-updated" data-testid="stock-price-kind">
+            <div>{ext.extIsPre ? t.preMarketPrice : t.afterHoursPrice}</div>
+            <div>{ext.extTimeMs ? formatClockEt(ext.extTimeMs, locale) : formatClockEt(ms.extEndMs, locale)}</div>
+          </div>
+        )}
         </div>
 
         <p className="detail-plain">
@@ -299,7 +369,7 @@ export const StockDetailPage: React.FC<Props> = ({
           range={range}
           locale={locale}
           loading={loading}
-          showLiveDot={marketOpen}
+          showLiveDot={marketOpen && ms.phase === "regular"}
           onScrub={setScrubPoint}
         />
 
