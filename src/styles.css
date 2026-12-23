@@ -57,7 +57,7 @@
 }
 
 .theme-seg-btn {
-  min-height: 36px;
+  min-height: 44px;
   border: none;
   border-radius: 9px;
   background: transparent;
@@ -234,6 +234,8 @@ input {
   width: 100%;
   touch-action: pan-y;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   cursor: crosshair;
 }
 

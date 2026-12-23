@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { COPY, type Locale, type RangeKey } from "../data/i18n";
 import type { ChartPoint, ChartSeries } from "../lib/chartMath";
 
@@ -29,6 +29,12 @@ export const InteractiveChart: React.FC<Props> = ({
   const vbH = compact ? 128 : VB_H;
   const gradId = useId().replace(/:/g, "");
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  // The skeleton renders first, so track the real chart node and bind touch handlers when it appears.
+  const [wrapEl, setWrapEl] = useState<HTMLDivElement | null>(null);
+  const attachWrap = useCallback((node: HTMLDivElement | null) => {
+    wrapRef.current = node;
+    setWrapEl(node);
+  }, []);
   const [scrubIdx, setScrubIdx] = useState<number | null>(null);
   const isMouseDraggingRef = useRef(false);
   const coordsRef = useRef<Array<{ x: number; y: number; point: ChartPoint }>>([]);
@@ -72,7 +78,7 @@ export const InteractiveChart: React.FC<Props> = ({
 
   // #2: Distinguish vertical page scroll from horizontal/long-press chart scrub
   useEffect(() => {
-    const el = wrapRef.current;
+    const el = wrapEl;
     if (!el) return;
 
     let startX = 0;
@@ -146,7 +152,7 @@ export const InteractiveChart: React.FC<Props> = ({
       el.removeEventListener("touchend", onTouchEnd);
       el.removeEventListener("touchcancel", onTouchEnd);
     };
-  }, []);
+  }, [wrapEl]);
 
   if (!series || series.points.length === 0) {
     coordsRef.current = [];
@@ -228,7 +234,7 @@ export const InteractiveChart: React.FC<Props> = ({
       data-max-value={Math.max(...values).toFixed(4)}
     >
       <div
-        ref={wrapRef}
+        ref={attachWrap}
         className={`chart-wrap${compact ? " compact" : ""}`}
         onPointerDown={handleMouseDown}
         onPointerMove={handleMouseMove}

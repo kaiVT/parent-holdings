@@ -16,6 +16,7 @@ import type { ThemePref } from "../lib/storage";
 import { InteractiveChart } from "../components/InteractiveChart";
 import { Sparkline } from "../components/Sparkline";
 import { DisplaySheet } from "../components/DisplaySheet";
+import { ThemeSheet } from "../components/ThemeSheet";
 
 interface Props {
   positions: BaseHolding[];
@@ -129,6 +130,7 @@ export const HomePage: React.FC<Props> = ({
     } catch {}
   }, [focusTarget]);
   const [displayOpen, setDisplayOpen] = useState(false);
+  const [themeOpen, setThemeOpen] = useState(false);
   const [scrubPoint, setScrubPoint] = useState<ChartPoint | null>(null);
 
   const positionsRef = useRef<HTMLElement | null>(null);
@@ -341,7 +343,7 @@ export const HomePage: React.FC<Props> = ({
               className="icon-action-btn"
               data-testid="theme-toggle-btn"
               aria-label={t.appearance}
-              onClick={() => setDisplayOpen(true)}
+              onClick={() => setThemeOpen(true)}
             >
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="4" />
@@ -573,10 +575,15 @@ export const HomePage: React.FC<Props> = ({
         open={displayOpen}
         locale={locale}
         metric={metric}
-        theme={theme}
         onSelect={onMetricChange}
-        onThemeChange={onThemeChange}
         onClose={() => setDisplayOpen(false)}
+      />
+      <ThemeSheet
+        open={themeOpen}
+        locale={locale}
+        theme={theme}
+        onThemeChange={onThemeChange}
+        onClose={() => setThemeOpen(false)}
       />
     </div>
   );

@@ -21,6 +21,7 @@ import {
 } from "../lib/market";
 import { InteractiveChart } from "../components/InteractiveChart";
 import { EditPositionSheet, type EditMode } from "../components/EditPositionSheet";
+import { ThemeSheet } from "../components/ThemeSheet";
 import type { ThemePref } from "../lib/storage";
 
 interface Props {
@@ -52,6 +53,15 @@ export const StockDetailPage: React.FC<Props> = ({
   const [loading, setLoading] = useState(true);
   const [scrubPoint, setScrubPoint] = useState<ChartPoint | null>(null);
   const [editMode, setEditMode] = useState<EditMode | null>(null);
+  const [themeOpen, setThemeOpen] = useState(false);
+
+  // history.length also counts pages outside this app, so a directly opened link used to leave the site.
+  // The router's own entry index is > 0 only when the previous entry is one of our pages.
+  const goBack = () => {
+    const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
+    if (idx > 0) navigate(-1);
+    else navigate("/", { replace: true });
+  };
 
   const t = COPY[locale];
   const holding = positions.find((p) => p.symbol === sym);
@@ -119,7 +129,7 @@ export const StockDetailPage: React.FC<Props> = ({
           <button
             type="button"
             className="icon-circle-btn"
-            onClick={() => (window.history.length > 1 ? navigate(-1) : navigate("/"))}
+            onClick={goBack}
             aria-label={t.back}
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
@@ -128,7 +138,7 @@ export const StockDetailPage: React.FC<Props> = ({
           </button>
         </div>
         <p className="empty-state">{t.notFound}</p>
-        <button type="button" className="btn-primary" onClick={() => (window.history.length > 1 ? navigate(-1) : navigate("/"))}>
+        <button type="button" className="btn-primary" onClick={goBack}>
           {t.backHome}
         </button>
       </div>
@@ -196,7 +206,7 @@ export const StockDetailPage: React.FC<Props> = ({
           type="button"
           className="icon-circle-btn"
           data-testid="back-btn"
-          onClick={() => (window.history.length > 1 ? navigate(-1) : navigate("/"))}
+          onClick={goBack}
           aria-label={t.back}
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
@@ -208,13 +218,11 @@ export const StockDetailPage: React.FC<Props> = ({
           <button
             type="button"
             className="icon-action-btn"
+            data-testid="theme-toggle-btn"
             aria-label={t.appearance}
-            onClick={() => {
-              const next: ThemePref = theme === "system" ? "light" : theme === "light" ? "dark" : "system";
-              onThemeChange(next);
-            }}
+            onClick={() => setThemeOpen(true)}
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="12" cy="12" r="4" />
               <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
             </svg>
@@ -400,6 +408,13 @@ export const StockDetailPage: React.FC<Props> = ({
           }
         }}
         onClose={() => setEditMode(null)}
+      />
+      <ThemeSheet
+        open={themeOpen}
+        locale={locale}
+        theme={theme}
+        onThemeChange={onThemeChange}
+        onClose={() => setThemeOpen(false)}
       />
 
     </div>
