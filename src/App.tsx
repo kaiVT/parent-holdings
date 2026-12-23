@@ -161,16 +161,17 @@ export const App: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     const load = (symbols: string[], forceRefresh: boolean) => {
-      fetchPortfolioBars(symbols, "1D", forceRefresh)
+      // Each symbol's bars are used as soon as they arrive, so one slow or failing symbol does not hold
+      // back the other rows' sparklines.
+      fetchPortfolioBars(symbols, "1D", forceRefresh, (sym, bars, isFallback) => {
+          if (cancelled || isFallback || bars.length === 0) return;
+          const next = { ...live1DRef.current, [sym]: bars };
+          live1DRef.current = next;
+          setLive1D(next);
+        })
         .then((res) => {
           if (cancelled) return;
           const failed = new Set(res.fallbackSymbols);
-          const next = { ...live1DRef.current };
-          for (const sym of symbols) {
-            if (!failed.has(sym) && (res.barsBySymbol[sym] || []).length > 0) next[sym] = res.barsBySymbol[sym];
-          }
-          live1DRef.current = next;
-          setLive1D(next);
           if (res.fallbackCount === 0 && !quoteFallback.current) setIsFallback(false);
           window.clearTimeout(retry1D.current);
           if (failed.size > 0) {

@@ -285,7 +285,8 @@ export async function fetchSymbolBars(
 export async function fetchPortfolioBars(
   symbols: string[],
   range: RangeKey,
-  forceRefresh = false
+  forceRefresh = false,
+  onSymbol?: (sym: string, bars: PriceBar[], isFallback: boolean) => void
 ): Promise<{ barsBySymbol: Record<string, PriceBar[]>; isFallback: boolean; fallbackCount: number; fallbackSymbols: string[] }> {
   const cnbcKey = rangeToCnbcKey(range);
   let fallbackCount = 0;
@@ -294,6 +295,7 @@ export async function fetchPortfolioBars(
   // Gentle concurrency (3 + 30ms stagger) avoids Akamai WAF burst blocks on CNBC
   const results = await mapLimit(symbols, 3, 30, async (sym) => {
     const r = await fetchSymbolBars(sym, cnbcKey, forceRefresh);
+    onSymbol?.(sym, r.bars, r.isFallback);
     if (r.isFallback) {
       fallbackCount++;
       fallbackSymbols.push(sym);

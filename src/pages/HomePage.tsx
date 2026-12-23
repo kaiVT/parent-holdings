@@ -201,12 +201,28 @@ export const HomePage: React.FC<Props> = ({
     : series
     ? series.currentValue
     : liveTotal;
-  const baseline = series?.baseline ?? displayValue;
   // Line 1 is the regular session (1D) or the period measured to the close (1W+), never the extended move.
+  // 1D comes from the quotes alone, so it is right as soon as quotes arrive, whatever the chart is doing.
+  const quoteDayChange = ext.closeTotal - ext.prevTotal;
+  const baseline =
+    series?.baseline ?? (range === "1D" && hasQuotes && ext.prevTotal > 0 ? ext.prevTotal : displayValue);
   const closeBasedChange =
     range === "1D" ? ext.closeTotal - (series?.baseline ?? ext.prevTotal) : (series ? series.currentValue - series.baseline : 0);
-  const displayChange = scrubPoint || !series ? displayValue - baseline : closeBasedChange;
-  const pctBase = !scrubPoint && range !== "1D" && series ? series.baseline : baseline;
+  const displayChange = scrubPoint
+    ? scrubPoint.value - baseline
+    : range === "1D" && !series
+    ? quoteDayChange
+    : !series
+    ? displayValue - baseline
+    : closeBasedChange;
+  const pctBase =
+    !scrubPoint && range === "1D" && !series && ext.prevTotal > 0
+      ? ext.prevTotal
+      : !scrubPoint && range !== "1D" && series
+      ? series.baseline
+      : baseline;
+  // The change is shown once it can be known: 1D from the quotes, other ranges from their series.
+  const changeShown = Boolean(series) || (range === "1D" && hasQuotes);
   const displayPct = pctBase > 0 ? (displayChange / pctBase) * 100 : 0;
   const periodLabel = scrubPoint
     ? formatEtTimestamp(scrubPoint.t, range, locale)
@@ -459,15 +475,17 @@ export const HomePage: React.FC<Props> = ({
             </div>
             <div className="change-row-v2" data-testid="headline-change">
               <span className={`change-main-v2 ${isUp ? "up" : "down"}`}>
-                <svg className="tri-icon" viewBox="0 0 10 8" aria-hidden="true">
-                  {isUp ? (
-                    <path d="M5 0.5L9.5 7.5H0.5L5 0.5Z" fill="currentColor" />
-                  ) : (
-                    <path d="M5 7.5L0.5 0.5H9.5L5 7.5Z" fill="currentColor" />
-                  )}
-                </svg>
-                <span style={series ? undefined : { visibility: "hidden" }}>
-                  {formatSignedMoney(displayChange)} ({formatSignedPct(displayPct)})
+                {changeShown && (
+                  <svg className="tri-icon" viewBox="0 0 10 8" aria-hidden="true">
+                    {isUp ? (
+                      <path d="M5 0.5L9.5 7.5H0.5L5 0.5Z" fill="currentColor" />
+                    ) : (
+                      <path d="M5 7.5L0.5 0.5H9.5L5 7.5Z" fill="currentColor" />
+                    )}
+                  </svg>
+                )}
+                <span style={changeShown ? undefined : { visibility: "hidden" }}>
+                  {changeShown ? `${formatSignedMoney(displayChange)} (${formatSignedPct(displayPct)})` : "\u00a0"}
                 </span>
               </span>
               <span className="change-period-v2" data-testid="headline-period">

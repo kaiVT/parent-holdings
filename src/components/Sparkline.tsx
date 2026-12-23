@@ -10,6 +10,8 @@ interface Props {
 export const Sparkline: React.FC<Props> = ({ quote, bars }) => {
   const { points, baselineY, isUp } = buildSparkline1D(quote, bars);
   const stroke = isUp ? "var(--up)" : "var(--down)";
+  // No valid bars for this row yet: leave the sparkline empty (same box, no flat line).
+  const noData = !bars || bars.length === 0 || points.length <= 2 && points[0].y === 16 && points[points.length - 1].y === 16 && points[0].x === 0 && points[points.length - 1].x === 100;
   const path = points
     .map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
     .join(" ");
@@ -25,6 +27,7 @@ export const Sparkline: React.FC<Props> = ({ quote, bars }) => {
         strokeDasharray="1.5 2.5"
         strokeWidth="1"
       />
+      {!noData && (
       <path
         d={path}
         fill="none"
@@ -34,6 +37,7 @@ export const Sparkline: React.FC<Props> = ({ quote, bars }) => {
         strokeLinejoin="round"
         vectorEffect="non-scaling-stroke"
       />
+      )}
     </svg>
   );
 };
