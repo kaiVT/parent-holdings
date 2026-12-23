@@ -147,10 +147,14 @@ export const HomePage: React.FC<Props> = ({
     setScrubPoint(null);
   }, [range]);
 
+  // Focus only when the user opens search. Coming back from a stock with search still open must not refocus:
+  // focusing the field scrolls the page to the top and loses the restored position.
+  const searchWasOpenRef = useRef(searchOpen);
   useEffect(() => {
-    if (searchOpen) {
+    if (searchOpen && !searchWasOpenRef.current) {
       setTimeout(() => searchInputRef.current?.focus(), 40);
     }
+    searchWasOpenRef.current = searchOpen;
   }, [searchOpen]);
 
   useEffect(() => {
