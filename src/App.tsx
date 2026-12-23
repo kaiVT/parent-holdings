@@ -29,6 +29,7 @@ import {
   type Quote,
 } from "./lib/market";
 import { weekSession } from "./lib/chartMath";
+import { barsMatchSession, expectedSessionDate } from "./lib/session";
 import { HomePage } from "./pages/HomePage";
 import { StockDetailPage } from "./pages/StockDetailPage";
 
@@ -152,39 +153,39 @@ export const App: React.FC = () => {
   // Load 1D bars and keep refreshing them so the intraday curve stays current.
   // Quotes refresh every 60s; history must refresh too, otherwise the live dot
   // is bridged back to a stale last bar.
+  // #9: only live bars are kept here, per symbol. A failed symbol never gets fallback bars mixed in;
+  // it keeps its last live bars (checked against the session date when drawn) and is retried sooner.
+  const [live1D, setLive1D] = useState<Record<string, PriceBar[]>>({});
+  const live1DRef = useRef<Record<string, PriceBar[]>>({});
+  const retry1D = useRef<number | undefined>(undefined);
   useEffect(() => {
     let cancelled = false;
-    const load = (forceRefresh: boolean) => {
-      fetchPortfolioBars(activeSymbols, "1D", forceRefresh)
+    const load = (symbols: string[], forceRefresh: boolean) => {
+      fetchPortfolioBars(symbols, "1D", forceRefresh)
         .then((res) => {
           if (cancelled) return;
-          setBarsByKey((prev) => {
-            // If this refresh fell back but we already have live 1D bars, keep the live ones.
-            if (res.fallbackCount > 0 && prev["1D"] && res.fallbackCount < activeSymbols.length) {
-              const merged: Record<string, PriceBar[]> = { ...prev["1D"] };
-              for (const sym of activeSymbols) {
-                const incoming = res.barsBySymbol[sym] || [];
-                const existing = prev["1D"]?.[sym] || [];
-                const incomingLast = incoming[incoming.length - 1]?.t ?? 0;
-                const existingLast = existing[existing.length - 1]?.t ?? 0;
-                merged[sym] = incomingLast >= existingLast ? incoming : existing;
-              }
-              return { ...prev, "1D": merged };
-            }
-            if (res.fallbackCount === activeSymbols.length && prev["1D"]) {
-              return prev;
-            }
-            return { ...prev, "1D": res.barsBySymbol };
-          });
+          const failed = new Set(res.fallbackSymbols);
+          const next = { ...live1DRef.current };
+          for (const sym of symbols) {
+            if (!failed.has(sym) && (res.barsBySymbol[sym] || []).length > 0) next[sym] = res.barsBySymbol[sym];
+          }
+          live1DRef.current = next;
+          setLive1D(next);
           if (res.fallbackCount === 0 && !quoteFallback.current) setIsFallback(false);
+          window.clearTimeout(retry1D.current);
+          if (failed.size > 0) {
+            const again = symbols.filter((sym) => failed.has(sym));
+            retry1D.current = window.setTimeout(() => load(again, true), 10_000);
+          }
         })
         .catch(() => {});
     };
-    load(false);
-    const timer = window.setInterval(() => load(true), 60_000);
+    load(activeSymbols, false);
+    const timer = window.setInterval(() => load(activeSymbols, true), 60_000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      window.clearTimeout(retry1D.current);
     };
   }, [activeSymbols]);
 
@@ -255,8 +256,22 @@ export const App: React.FC = () => {
     };
   }, [neededKey, hasLiveKey, activeSymbols, range]);
 
-  const bars1D = barsByKey["1D"] || fallbackByKey["1D"] || {};
-  const barsForRange = barsByKey[neededKey] || fallbackByKey[neededKey] || null;
+  // #9: per symbol, live bars of the session that should be shown now; otherwise fallback bars only if
+  // they are from that same session. Anything older is left out.
+  const expected1D = expectedSessionDate(quotes);
+  const fallback1D = fallbackByKey["1D"];
+  const bars1D: Record<string, PriceBar[]> = {};
+  let complete1D = true;
+  for (const sym of activeSymbols) {
+    const live = live1D[sym];
+    if (barsMatchSession(live, expected1D)) bars1D[sym] = live!;
+    else if (barsMatchSession(fallback1D?.[sym], expected1D)) bars1D[sym] = fallback1D![sym];
+    else complete1D = false;
+  }
+  // The total curve is only drawn when every holding has bars of that session.
+  const chart1D: Record<string, PriceBar[]> | null = complete1D ? bars1D : null;
+  const barsForRange =
+    neededKey === "1D" ? chart1D : barsByKey[neededKey] || fallbackByKey[neededKey] || null;
   const rangeLoading = !barsForRange;
 
   return (
