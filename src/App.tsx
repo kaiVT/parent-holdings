@@ -6,10 +6,14 @@ import {
   loadLocale,
   loadMetric,
   loadOverlay,
+  loadTheme,
+  resolveTheme,
   saveLocale,
   saveMetric,
   saveOverlay,
+  saveTheme,
   type PositionOverlayMap,
+  type ThemePref,
 } from "./lib/storage";
 import {
   fetchPortfolioBars,
@@ -28,6 +32,7 @@ import { StockDetailPage } from "./pages/StockDetailPage";
 export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>(() => loadLocale());
   const [metric, setMetric] = useState<MetricKey>(() => loadMetric());
+  const [theme, setTheme] = useState<ThemePref>(() => loadTheme());
   const [overlay, setOverlay] = useState<PositionOverlayMap>(() => loadOverlay());
   const [range, setRange] = useState<RangeKey>("1D");
   const [quotes, setQuotes] = useState<Record<string, Quote>>({});
@@ -53,6 +58,22 @@ export const App: React.FC = () => {
     setMetric(m);
     saveMetric(m);
   }, []);
+
+  const handleThemeChange = useCallback((next: ThemePref) => {
+    setTheme(next);
+    saveTheme(next);
+  }, []);
+
+  useEffect(() => {
+    const apply = () => {
+      document.documentElement.setAttribute("data-theme", resolveTheme(theme));
+    };
+    apply();
+    if (theme !== "system" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [theme]);
 
   const handleUpdatePosition = useCallback(
     (symbol: string, nextQty: number, nextAvg: number) => {
@@ -211,6 +232,8 @@ export const App: React.FC = () => {
               onLocaleChange={handleLocaleChange}
               metric={metric}
               onMetricChange={handleMetricChange}
+              theme={theme}
+              onThemeChange={handleThemeChange}
               updatedAt={updatedAt}
               isFallback={isFallback}
               focusTarget={focusTarget}
@@ -226,6 +249,8 @@ export const App: React.FC = () => {
               quotes={quotes}
               locale={locale}
               onLocaleChange={handleLocaleChange}
+              theme={theme}
+              onThemeChange={handleThemeChange}
               onUpdatePosition={handleUpdatePosition}
               onNavigateWithFocus={(target) => setFocusTarget(target)}
             />

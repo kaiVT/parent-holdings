@@ -4,6 +4,8 @@ import type { Locale, MetricKey } from "../data/i18n";
 export const LOCALE_KEY = "parent-holdings.locale.v1";
 export const OVERLAY_KEY = "parent-holdings.overlay.v1";
 export const METRIC_KEY = "parent-holdings.metric.v1";
+export const THEME_KEY = "parent-holdings.theme.v1";
+export type ThemePref = "system" | "light" | "dark";
 
 export interface PositionOverride {
   quantity: number;
@@ -82,4 +84,26 @@ export function applyOverlay(overlay: PositionOverlayMap): BaseHolding[] {
     }
   }
   return out;
+}
+
+export function loadTheme(): ThemePref {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    if (v === "system" || v === "light" || v === "dark") return v;
+  } catch {}
+  return "system";
+}
+
+export function saveTheme(theme: ThemePref): void {
+  try {
+    localStorage.setItem(THEME_KEY, theme);
+  } catch {}
+}
+
+export function resolveTheme(pref: ThemePref): "light" | "dark" {
+  if (pref !== "system") return pref;
+  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
+    return "dark";
+  }
+  return "light";
 }

@@ -1,4 +1,4 @@
-import React, { useId, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { COPY, type Locale, type RangeKey } from "../data/i18n";
 import type { ChartPoint, ChartSeries } from "../lib/chartMath";
 
@@ -8,6 +8,7 @@ interface Props {
   locale: Locale;
   loading?: boolean;
   compact?: boolean;
+  showLiveDot?: boolean;
   onScrub: (point: ChartPoint | null) => void;
 }
 
@@ -22,17 +23,133 @@ export const InteractiveChart: React.FC<Props> = ({
   locale,
   loading,
   compact = false,
+  showLiveDot = true,
   onScrub,
 }) => {
   const vbH = compact ? 128 : VB_H;
   const gradId = useId().replace(/:/g, "");
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [scrubIdx, setScrubIdx] = useState<number | null>(null);
-  const isDraggingRef = useRef(false);
+  const isMouseDraggingRef = useRef(false);
+  const coordsRef = useRef<Array<{ x: number; y: number; point: ChartPoint }>>([]);
+  const onScrubRef = useRef(onScrub);
+  onScrubRef.current = onScrub;
 
   const t = COPY[locale];
 
+  const findNearestIndex = (clientX: number): number => {
+    const el = wrapRef.current;
+    const list = coordsRef.current;
+    if (!el || list.length === 0) return 0;
+    const rect = el.getBoundingClientRect();
+    const relX = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const targetX = relX * VB_W;
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const d = Math.abs(list[i].x - targetX);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  };
+
+  const updateScrub = (clientX: number) => {
+    const list = coordsRef.current;
+    if (list.length === 0) return;
+    const idx = findNearestIndex(clientX);
+    setScrubIdx(idx);
+    onScrubRef.current(list[idx]?.point ?? null);
+  };
+
+  const clearScrub = () => {
+    isMouseDraggingRef.current = false;
+    setScrubIdx(null);
+    onScrubRef.current(null);
+  };
+
+  // #2: Distinguish vertical page scroll from horizontal/long-press chart scrub
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+
+    let startX = 0;
+    let startY = 0;
+    let lock: "none" | "scroll" | "scrub" = "none";
+    let longPressTimer: number | null = null;
+
+    const cancelTimer = () => {
+      if (longPressTimer !== null) {
+        window.clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      startX = touch.clientX;
+      startY = touch.clientY;
+      lock = "none";
+      cancelTimer();
+      longPressTimer = window.setTimeout(() => {
+        if (lock === "none") {
+          lock = "scrub";
+          updateScrub(startX);
+        }
+      }, 220);
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      const dx = Math.abs(touch.clientX - startX);
+      const dy = Math.abs(touch.clientY - startY);
+
+      if (lock === "none") {
+        if (dy > 8 && dy > dx * 1.15) {
+          lock = "scroll";
+          cancelTimer();
+          return;
+        }
+        if (dx > 8 && dx > dy * 1.15) {
+          lock = "scrub";
+          cancelTimer();
+        }
+      }
+
+      if (lock === "scrub") {
+        if (e.cancelable) e.preventDefault();
+        updateScrub(touch.clientX);
+      }
+    };
+
+    const onTouchEnd = () => {
+      cancelTimer();
+      if (lock === "scrub") {
+        setScrubIdx(null);
+        onScrubRef.current(null);
+      }
+      lock = "none";
+    };
+
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    return () => {
+      cancelTimer();
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+    };
+  }, []);
+
   if (!series || series.points.length === 0) {
+    coordsRef.current = [];
     return (
       <div className="chart-block">
         <div className={`chart-wrap chart-skeleton${compact ? " compact" : ""}`} aria-busy={loading ? "true" : "false"} />
@@ -62,6 +179,7 @@ export const InteractiveChart: React.FC<Props> = ({
     y: toY(p.value),
     point: p,
   }));
+  coordsRef.current = coords;
 
   const linePath = coords
     .map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(2)},${c.y.toFixed(2)}`)
@@ -75,57 +193,25 @@ export const InteractiveChart: React.FC<Props> = ({
     2
   )},${vbH} Z`;
 
-  const strokeColor = series.isUp ? "var(--up)" : "var(--down)";
+  const isFlat = Math.abs(series.currentValue - series.baseline) < 1e-6;
+  const strokeColor = isFlat ? "var(--muted)" : series.isUp ? "var(--up)" : "var(--down)";
 
-  const findNearestIndex = (clientX: number): number => {
-    const el = wrapRef.current;
-    if (!el || coords.length === 0) return 0;
-    const rect = el.getBoundingClientRect();
-    const relX = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    const targetX = relX * VB_W;
-    let bestIdx = 0;
-    let bestDist = Infinity;
-    for (let i = 0; i < coords.length; i++) {
-      const d = Math.abs(coords[i].x - targetX);
-      if (d < bestDist) {
-        bestDist = d;
-        bestIdx = i;
-      }
-    }
-    return bestIdx;
-  };
-
-  const updateScrub = (clientX: number) => {
-    const idx = findNearestIndex(clientX);
-    setScrubIdx(idx);
-    onScrub(coords[idx]?.point ?? null);
-  };
-
-  const clearScrub = () => {
-    isDraggingRef.current = false;
-    setScrubIdx(null);
-    onScrub(null);
-  };
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    isDraggingRef.current = true;
+  const handleMouseDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "touch") return;
+    isMouseDraggingRef.current = true;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {}
     updateScrub(e.clientX);
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDraggingRef.current && e.pointerType === "touch") return;
-    if (isDraggingRef.current || e.pointerType === "mouse") {
-      if (isDraggingRef.current) {
-        updateScrub(e.clientX);
-      }
-    }
+  const handleMouseMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "touch" || !isMouseDraggingRef.current) return;
+    updateScrub(e.clientX);
   };
 
   const activeCoord = scrubIdx !== null ? coords[scrubIdx] : null;
-  const dotCoord = activeCoord || lastCoord;
+  const dotCoord = activeCoord || (showLiveDot ? lastCoord : null);
 
   return (
     <div
@@ -138,25 +224,22 @@ export const InteractiveChart: React.FC<Props> = ({
       data-first-t={String(pts[0]?.t ?? "")}
       data-last-t={String(pts[pts.length - 1]?.t ?? "")}
       data-stale-gap={series.staleGap ? "1" : "0"}
-      data-max-gap-min={String(
-        pts.reduce((max, p, i) => {
-          if (i === 0) return 0;
-          const gap = (p.t - pts[i - 1].t) / 60000;
-          return gap > max ? gap : max;
-        }, 0).toFixed(2)
-      )}
       data-min-value={Math.min(...values).toFixed(4)}
       data-max-value={Math.max(...values).toFixed(4)}
     >
       <div
         ref={wrapRef}
         className={`chart-wrap${compact ? " compact" : ""}`}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={clearScrub}
-        onPointerCancel={clearScrub}
-        onPointerLeave={() => {
-          if (isDraggingRef.current) clearScrub();
+        onPointerDown={handleMouseDown}
+        onPointerMove={handleMouseMove}
+        onPointerUp={(e) => {
+          if (e.pointerType !== "touch") clearScrub();
+        }}
+        onPointerCancel={(e) => {
+          if (e.pointerType !== "touch") clearScrub();
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType !== "touch" && isMouseDraggingRef.current) clearScrub();
         }}
       >
         <svg
@@ -207,15 +290,21 @@ export const InteractiveChart: React.FC<Props> = ({
           )}
         </svg>
 
-        <div
-          className="chart-dot"
-          style={{
-            left: `${(dotCoord.x / VB_W) * 100}%`,
-            top: `${(dotCoord.y / VB_H) * 100}%`,
-            backgroundColor: strokeColor,
-            boxShadow: series.isUp ? "0 0 0 3px rgba(0, 200, 5, 0.16)" : "0 0 0 3px rgba(234, 93, 43, 0.18)",
-          }}
-        />
+        {dotCoord && (
+          <div
+            className="chart-dot"
+            style={{
+              left: `${(dotCoord.x / VB_W) * 100}%`,
+              top: `${(dotCoord.y / vbH) * 100}%`,
+              backgroundColor: strokeColor,
+              boxShadow: isFlat
+                ? "0 0 0 3px rgba(142, 142, 147, 0.18)"
+                : series.isUp
+                ? "0 0 0 3px rgba(0, 200, 5, 0.16)"
+                : "0 0 0 3px rgba(234, 93, 43, 0.18)",
+            }}
+          />
+        )}
       </div>
 
       {range === "1D" ? (

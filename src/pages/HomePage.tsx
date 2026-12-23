@@ -6,11 +6,13 @@ import {
   buildPortfolioSeriesRange,
   formatEtTimestamp,
   formatMoney,
+  formatShares,
   formatSignedMoney,
   formatSignedPct,
   type ChartPoint,
 } from "../lib/chartMath";
-import type { PriceBar, Quote } from "../lib/market";
+import { isUsMarketRegularHours, type PriceBar, type Quote } from "../lib/market";
+import type { ThemePref } from "../lib/storage";
 import { InteractiveChart } from "../components/InteractiveChart";
 import { Sparkline } from "../components/Sparkline";
 import { DisplaySheet } from "../components/DisplaySheet";
@@ -27,6 +29,8 @@ interface Props {
   onLocaleChange: (loc: Locale) => void;
   metric: MetricKey;
   onMetricChange: (m: MetricKey) => void;
+  theme: ThemePref;
+  onThemeChange: (theme: ThemePref) => void;
   updatedAt: number;
   isFallback: boolean;
   focusTarget?: "positions" | "search" | null;
@@ -34,7 +38,8 @@ interface Props {
 }
 
 function formatCompactSignedDollar(n: number): string {
-  const sign = n >= 0 ? "+" : "-";
+  if (Math.abs(n) < 0.005) return "$0.00";
+  const sign = n > 0 ? "+" : "-";
   const abs = Math.abs(n);
   if (abs >= 10) {
     return `${sign}$${Math.round(abs).toLocaleString("en-US")}`;
@@ -87,14 +92,42 @@ export const HomePage: React.FC<Props> = ({
   onLocaleChange,
   metric,
   onMetricChange,
+  theme,
+  onThemeChange,
   updatedAt,
   isFallback,
   focusTarget,
   onClearFocusTarget,
 }) => {
   const navigate = useNavigate();
-  const [query, setQuery] = useState("");
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState(() => {
+    try { return sessionStorage.getItem("ph_home_query") || ""; } catch { return ""; }
+  });
+  const [searchOpen, setSearchOpen] = useState(() => {
+    try { return sessionStorage.getItem("ph_home_search_open") === "1"; } catch { return false; }
+  });
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem("ph_home_query", query);
+      sessionStorage.setItem("ph_home_search_open", searchOpen ? "1" : "0");
+    } catch {}
+  }, [query, searchOpen]);
+
+  useEffect(() => {
+    if (focusTarget) return;
+    try {
+      const saved = sessionStorage.getItem("ph_home_scroll_y");
+      if (saved != null) {
+        const y = Number(saved);
+        sessionStorage.removeItem("ph_home_scroll_y");
+        if (Number.isFinite(y) && y > 0) {
+          window.scrollTo(0, y);
+          requestAnimationFrame(() => window.scrollTo(0, y));
+        }
+      }
+    } catch {}
+  }, [focusTarget]);
   const [displayOpen, setDisplayOpen] = useState(false);
   const [scrubPoint, setScrubPoint] = useState<ChartPoint | null>(null);
 
@@ -216,7 +249,10 @@ export const HomePage: React.FC<Props> = ({
       .sort((a, b) => b.equity - a.equity);
   }, [enrichedHoldings, query]);
 
-  const [updatedLine1, updatedLine2] = formatCompactUpdatedLines(updatedAt, locale);
+  const marketOpen = isUsMarketRegularHours(quotes);
+  const [updatedLine1, updatedLine2] = marketOpen
+    ? formatCompactUpdatedLines(updatedAt, locale)
+    : [t.atClose, t.closeTime];
 
   const renderRightColumns = (item: (typeof enrichedHoldings)[number]) => {
     switch (metric) {
@@ -267,8 +303,8 @@ export const HomePage: React.FC<Props> = ({
       default:
         return (
           <div className="holding-right">
-            <div className={`holding-primary ${item.todayPct >= 0 ? "up" : "down"}`}>
-              {formatSignedPct(item.todayPct)}
+            <div className={`holding-primary ${Math.abs(item.todayPct) < 1e-4 ? "flat" : item.todayPct > 0 ? "up" : "down"}`}>
+              {Math.abs(item.todayPct) < 1e-4 ? "0.00%" : formatSignedPct(item.todayPct)}
             </div>
             <div className="holding-secondary">{formatCompactSignedDollar(item.todayDollar)}</div>
           </div>
@@ -303,15 +339,13 @@ export const HomePage: React.FC<Props> = ({
             <button
               type="button"
               className="icon-action-btn"
-              data-testid="display-sheet-btn"
-              aria-label={t.displayLabel}
+              data-testid="theme-toggle-btn"
+              aria-label={t.appearance}
               onClick={() => setDisplayOpen(true)}
             >
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="4" y1="7" x2="20" y2="7" />
-                <line x1="4" y1="17" x2="20" y2="17" />
-                <circle cx="9" cy="7" r="2.2" fill="var(--bg)" />
-                <circle cx="15" cy="17" r="2.2" fill="var(--bg)" />
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
               </svg>
             </button>
             <button
@@ -417,6 +451,7 @@ export const HomePage: React.FC<Props> = ({
           locale={locale}
           loading={rangeLoading}
           compact
+          showLiveDot={marketOpen}
           onScrub={setScrubPoint}
         />
 
@@ -443,7 +478,7 @@ export const HomePage: React.FC<Props> = ({
             type="button"
             className="mover-cell"
             data-testid="mover-gainer"
-            onClick={() => navigate(`/stock/${movers.gainer!.holding.symbol}`)}
+            onClick={() => { try { sessionStorage.setItem("ph_home_scroll_y", String(window.scrollY)); } catch {} navigate(`/stock/${movers.gainer!.holding.symbol}`); }}
           >
             <div className="mover-cell-lbl">{t.topGainer}</div>
             <div className="mover-cell-val">
@@ -458,7 +493,7 @@ export const HomePage: React.FC<Props> = ({
             type="button"
             className="mover-cell"
             data-testid="mover-loser"
-            onClick={() => navigate(`/stock/${movers.loser!.holding.symbol}`)}
+            onClick={() => { try { sessionStorage.setItem("ph_home_scroll_y", String(window.scrollY)); } catch {} navigate(`/stock/${movers.loser!.holding.symbol}`); }}
           >
             <div className="mover-cell-lbl">{t.topLoser}</div>
             <div className="mover-cell-val">
@@ -473,7 +508,7 @@ export const HomePage: React.FC<Props> = ({
             type="button"
             className="mover-cell"
             data-testid="mover-drag"
-            onClick={() => navigate(`/stock/${movers.drag!.holding.symbol}`)}
+            onClick={() => { try { sessionStorage.setItem("ph_home_scroll_y", String(window.scrollY)); } catch {} navigate(`/stock/${movers.drag!.holding.symbol}`); }}
           >
             <div className="mover-cell-lbl">{t.biggestDrag}</div>
             <div className="mover-cell-val">
@@ -494,9 +529,10 @@ export const HomePage: React.FC<Props> = ({
           <button
             type="button"
             className="sort-caption-btn"
+            data-testid="display-sheet-btn"
             onClick={() => setDisplayOpen(true)}
           >
-            {metric === "percentChange" ? t.byValue : t.metricLabels[metric]} ▾
+            {t.metricLabels[metric]} ▾
           </button>
         </div>
 
@@ -512,12 +548,14 @@ export const HomePage: React.FC<Props> = ({
                   type="button"
                   className="holding-row-v2"
                   data-holding-row={item.holding.symbol}
-                  onClick={() => navigate(`/stock/${item.holding.symbol}`)}
+                  onClick={() => { try { sessionStorage.setItem("ph_home_scroll_y", String(window.scrollY)); } catch {} navigate(`/stock/${item.holding.symbol}`); }}
                 >
                   <div className="holding-left-v2">
                     <div className="holding-sym-v2">{item.holding.symbol}</div>
                     <div className="holding-meta-v2">
-                      {formatMoney(item.equity)} · {item.weightPct.toFixed(1)}%
+                      {metric === "equity"
+                        ? `${formatShares(item.holding.quantity)} ${t.sharesUnit} · ${item.weightPct.toFixed(1)}%`
+                        : `${formatMoney(item.equity)} · ${item.weightPct.toFixed(1)}%`}
                     </div>
                   </div>
                   <div className="holding-spark-v2">
@@ -535,7 +573,9 @@ export const HomePage: React.FC<Props> = ({
         open={displayOpen}
         locale={locale}
         metric={metric}
+        theme={theme}
         onSelect={onMetricChange}
+        onThemeChange={onThemeChange}
         onClose={() => setDisplayOpen(false)}
       />
     </div>

@@ -301,3 +301,28 @@ export async function getFallbackSymbolBars(
   const fb = await loadFallbackHistory();
   return compactToBars(fb?.[cnbcKey]?.[symbol]);
 }
+
+export function isUsMarketRegularHours(quotes?: Record<string, Quote>): boolean {
+  if (quotes) {
+    const statuses = Object.values(quotes)
+      .map((q) => (q.marketStatus || "").toUpperCase())
+      .filter(Boolean);
+    if (statuses.some((st) => st.includes("POST") || st.includes("CLOSED") || st.includes("PRE") || st.includes("AFTER"))) {
+      return false;
+    }
+  }
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(now);
+  const weekday = parts.find((p) => p.type === "weekday")?.value || "";
+  if (weekday === "Sat" || weekday === "Sun") return false;
+  const hour = Number(parts.find((p) => p.type === "hour")?.value || "0");
+  const minute = Number(parts.find((p) => p.type === "minute")?.value || "0");
+  const mins = hour * 60 + minute;
+  return mins >= 9 * 60 + 30 && mins < 16 * 60;
+}

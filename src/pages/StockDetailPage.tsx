@@ -14,18 +14,22 @@ import {
 import {
   fetchSymbolBars,
   getFallbackSymbolBars,
+  isUsMarketRegularHours,
   rangeToCnbcKey,
   type PriceBar,
   type Quote,
 } from "../lib/market";
 import { InteractiveChart } from "../components/InteractiveChart";
 import { EditPositionSheet, type EditMode } from "../components/EditPositionSheet";
+import type { ThemePref } from "../lib/storage";
 
 interface Props {
   positions: BaseHolding[];
   quotes: Record<string, Quote>;
   locale: Locale;
   onLocaleChange: (loc: Locale) => void;
+  theme: ThemePref;
+  onThemeChange: (theme: ThemePref) => void;
   onUpdatePosition: (symbol: string, nextQty: number, nextAvg: number) => void;
   onNavigateWithFocus: (target: "positions" | "search") => void;
 }
@@ -35,6 +39,8 @@ export const StockDetailPage: React.FC<Props> = ({
   quotes,
   locale,
   onLocaleChange,
+  theme,
+  onThemeChange,
   onUpdatePosition,
 }) => {
   const { symbol = "" } = useParams();
@@ -113,7 +119,7 @@ export const StockDetailPage: React.FC<Props> = ({
           <button
             type="button"
             className="icon-circle-btn"
-            onClick={() => navigate("/")}
+            onClick={() => (window.history.length > 1 ? navigate(-1) : navigate("/"))}
             aria-label={t.back}
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
@@ -122,7 +128,7 @@ export const StockDetailPage: React.FC<Props> = ({
           </button>
         </div>
         <p className="empty-state">{t.notFound}</p>
-        <button type="button" className="btn-primary" onClick={() => navigate("/")}>
+        <button type="button" className="btn-primary" onClick={() => (window.history.length > 1 ? navigate(-1) : navigate("/"))}>
           {t.backHome}
         </button>
       </div>
@@ -132,14 +138,41 @@ export const StockDetailPage: React.FC<Props> = ({
   const livePrice = quote?.last ?? holding.averagePrice;
   const prevClose = quote?.previousClose ?? livePrice;
 
-  const displayPrice = scrubPoint ? scrubPoint.value : series?.currentValue ?? livePrice;
+  const marketOpen = isUsMarketRegularHours(quotes);
+  const rawSeriesChange = (series?.currentValue ?? livePrice) - (series?.baseline ?? prevClose);
+  const useQuoteClose1D =
+    !scrubPoint &&
+    range === "1D" &&
+    quote != null &&
+    (Math.abs(rawSeriesChange) < 1e-6 || Math.abs(quote.change) > 1e-6);
+
+  const displayPrice = scrubPoint
+    ? scrubPoint.value
+    : useQuoteClose1D
+    ? quote.last
+    : series?.currentValue ?? livePrice;
   const baseline = series?.baseline ?? prevClose;
-  const displayChange = displayPrice - baseline;
-  const displayPct = baseline > 0 ? (displayChange / baseline) * 100 : 0;
-  const isUp = displayChange >= 0;
+  const displayChange = scrubPoint
+    ? scrubPoint.value - baseline
+    : useQuoteClose1D
+    ? quote.change
+    : rawSeriesChange;
+  const displayPct = scrubPoint
+    ? baseline > 0
+      ? (displayChange / baseline) * 100
+      : 0
+    : useQuoteClose1D
+    ? quote.changePct
+    : baseline > 0
+    ? (displayChange / baseline) * 100
+    : 0;
+  const isFlat = Math.abs(displayChange) < 1e-6 && Math.abs(displayPct) < 1e-4;
+  const isUp = displayChange > 0;
 
   const periodLabel = scrubPoint
     ? formatEtTimestamp(scrubPoint.t, range, locale)
+    : range === "1D" && !marketOpen
+    ? `${t.atClose} · ${t.closeTime}`
     : t.rangeLabels[range];
 
   const marketValue = holding.quantity * livePrice;
@@ -163,7 +196,7 @@ export const StockDetailPage: React.FC<Props> = ({
           type="button"
           className="icon-circle-btn"
           data-testid="back-btn"
-          onClick={() => navigate("/")}
+          onClick={() => (window.history.length > 1 ? navigate(-1) : navigate("/"))}
           aria-label={t.back}
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
@@ -171,16 +204,32 @@ export const StockDetailPage: React.FC<Props> = ({
           </svg>
         </button>
 
-        <button
-          type="button"
-          className="locale-capsule"
-          onClick={() => onLocaleChange(locale === "en" ? "zh" : "en")}
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button
+            type="button"
+            className="icon-action-btn"
+            aria-label={t.appearance}
+            onClick={() => {
+              const next: ThemePref = theme === "system" ? "light" : theme === "light" ? "dark" : "system";
+              onThemeChange(next);
+            }}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="locale-capsule"
+            onClick={() => onLocaleChange(locale === "en" ? "zh" : "en")}
           aria-label="Switch language"
         >
           <span className={locale === "en" ? "loc-on" : "loc-off"}>EN</span>
           <span className="loc-sep">/</span>
           <span className={locale === "zh" ? "loc-on" : "loc-off"}>中</span>
-        </button>
+          </button>
+        </div>
       </div>
 
       <header className="detail-header">
@@ -191,16 +240,20 @@ export const StockDetailPage: React.FC<Props> = ({
         </div>
 
         <div className="change-row">
-          <span className={`change-main ${isUp ? "up" : "down"}`}>
-            <svg className="tri-icon" viewBox="0 0 10 8" aria-hidden="true">
-              {isUp ? (
-                <path d="M5 0.5L9.5 7.5H0.5L5 0.5Z" fill="currentColor" />
-              ) : (
-                <path d="M5 7.5L0.5 0.5H9.5L5 7.5Z" fill="currentColor" />
-              )}
-            </svg>
+          <span className={`change-main ${isFlat ? "flat" : isUp ? "up" : "down"}`}>
+            {!isFlat && (
+              <svg className="tri-icon" viewBox="0 0 10 8" aria-hidden="true">
+                {isUp ? (
+                  <path d="M5 0.5L9.5 7.5H0.5L5 0.5Z" fill="currentColor" />
+                ) : (
+                  <path d="M5 7.5L0.5 0.5H9.5L5 7.5Z" fill="currentColor" />
+                )}
+              </svg>
+            )}
             <span>
-              {formatSignedMoney(displayChange)} ({formatSignedPct(displayPct)})
+              {isFlat
+                ? "$0.00 (0.00%)"
+                : `${formatSignedMoney(displayChange)} (${formatSignedPct(displayPct)})`}
             </span>
           </span>
           <span className="change-period">{periodLabel}</span>
@@ -223,6 +276,7 @@ export const StockDetailPage: React.FC<Props> = ({
           range={range}
           locale={locale}
           loading={loading}
+          showLiveDot={marketOpen}
           onScrub={setScrubPoint}
         />
 
@@ -320,8 +374,8 @@ export const StockDetailPage: React.FC<Props> = ({
       <section className="returns-list">
         <div className="return-row">
           <span className="return-label">{t.todaysReturn}</span>
-          <span className={`return-val ${todayDollar >= 0 ? "up" : "down"}`}>
-            {formatSignedMoney(todayDollar)} ({formatSignedPct(todayPct)})
+          <span className={`return-val ${Math.abs(todayDollar) < 1e-6 && Math.abs(todayPct) < 1e-4 ? "flat" : todayDollar > 0 ? "up" : "down"}`}>
+            {Math.abs(todayDollar) < 1e-6 && Math.abs(todayPct) < 1e-4 ? "$0.00 (0.00%)" : `${formatSignedMoney(todayDollar)} (${formatSignedPct(todayPct)})`}
           </span>
         </div>
         <div className="return-row">
