@@ -6,17 +6,14 @@ import {
   buildPortfolioSeriesRange,
   formatEtTimestamp,
   formatMoney,
-  formatShares,
   formatSignedMoney,
   formatSignedPct,
-  formatUpdatedEt,
   type ChartPoint,
 } from "../lib/chartMath";
 import type { PriceBar, Quote } from "../lib/market";
 import { InteractiveChart } from "../components/InteractiveChart";
 import { Sparkline } from "../components/Sparkline";
 import { DisplaySheet } from "../components/DisplaySheet";
-import { BottomNav, type NavTab } from "../components/BottomNav";
 
 interface Props {
   positions: BaseHolding[];
@@ -34,6 +31,48 @@ interface Props {
   isFallback: boolean;
   focusTarget?: "positions" | "search" | null;
   onClearFocusTarget?: () => void;
+}
+
+function formatCompactSignedDollar(n: number): string {
+  const sign = n >= 0 ? "+" : "-";
+  const abs = Math.abs(n);
+  if (abs >= 10) {
+    return `${sign}$${Math.round(abs).toLocaleString("en-US")}`;
+  }
+  return `${sign}$${abs.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function formatCompactUpdatedLines(epochMs: number, locale: Locale): [string, string] {
+  const d = new Date(epochMs);
+  if (locale === "zh") {
+    const datePart = new Intl.DateTimeFormat("zh-CN", {
+      timeZone: "America/New_York",
+      month: "numeric",
+      day: "numeric",
+    }).format(d);
+    const timePart = new Intl.DateTimeFormat("zh-CN", {
+      timeZone: "America/New_York",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(d);
+    return [datePart, `${timePart} ET`];
+  }
+  const datePart = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    month: "short",
+    day: "numeric",
+  }).format(d);
+  const timePart = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).format(d);
+  return [datePart, `${timePart} ET`];
 }
 
 export const HomePage: React.FC<Props> = ({
@@ -55,29 +94,32 @@ export const HomePage: React.FC<Props> = ({
 }) => {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [displayOpen, setDisplayOpen] = useState(false);
   const [scrubPoint, setScrubPoint] = useState<ChartPoint | null>(null);
-  const [activeNav, setActiveNav] = useState<NavTab>("overview");
 
   const positionsRef = useRef<HTMLElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const t = COPY[locale];
 
-  // Clear scrub when range changes
   useEffect(() => {
     setScrubPoint(null);
   }, [range]);
 
   useEffect(() => {
+    if (searchOpen) {
+      setTimeout(() => searchInputRef.current?.focus(), 40);
+    }
+  }, [searchOpen]);
+
+  useEffect(() => {
     if (!focusTarget) return;
     if (focusTarget === "positions") {
-      setActiveNav("positions");
       positionsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     } else if (focusTarget === "search") {
-      setActiveNav("search");
-      positionsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-      setTimeout(() => searchInputRef.current?.focus(), 200);
+      setSearchOpen(true);
+      setTimeout(() => searchInputRef.current?.focus(), 120);
     }
     onClearFocusTarget?.();
   }, [focusTarget, onClearFocusTarget]);
@@ -111,49 +153,57 @@ export const HomePage: React.FC<Props> = ({
     ? formatEtTimestamp(scrubPoint.t, range, locale)
     : t.rangeLabels[range];
 
-  const topMovers = useMemo(() => {
-    const scored = positions.map((h) => {
+  const enrichedHoldings = useMemo(() => {
+    const totalEq = liveTotal > 0 ? liveTotal : 1;
+    return positions.map((h) => {
       const quote = quotes[h.symbol];
       const last = quote?.last ?? h.averagePrice;
       const prev = quote?.previousClose ?? last;
-      const pct = prev > 0 ? ((last - prev) / prev) * 100 : 0;
-      return { symbol: h.symbol, pct };
+      const equity = h.quantity * last;
+      const cost = h.quantity * h.averagePrice;
+      const perShareToday = quote ? quote.change : last - prev;
+      const todayDollar = h.quantity * perShareToday;
+      const todayPct = quote ? quote.changePct : prev > 0 ? ((last - prev) / prev) * 100 : 0;
+      const totalDollar = equity - cost;
+      const totalPct = cost > 0 ? (totalDollar / cost) * 100 : 0;
+      const weightPct = (equity / totalEq) * 100;
+      return {
+        holding: h,
+        quote,
+        last,
+        equity,
+        weightPct,
+        todayDollar,
+        todayPct,
+        totalDollar,
+        totalPct,
+      };
     });
-    if (scored.length === 0) return { gainer: null, loser: null };
-    const ranked = [...scored].sort((a, b) => b.pct - a.pct || a.symbol.localeCompare(b.symbol));
-    const gainer = ranked[0];
-    if (ranked.length < 2) return { gainer, loser: null };
-    let loser = ranked[ranked.length - 1];
-    if (loser.symbol === gainer.symbol) {
-      loser = ranked[ranked.length - 2];
+  }, [positions, quotes, liveTotal]);
+
+  const movers = useMemo(() => {
+    if (enrichedHoldings.length === 0) {
+      return { gainer: null, loser: null, drag: null };
     }
-    return { gainer, loser };
-  }, [positions, quotes]);
+    const byPct = [...enrichedHoldings].sort(
+      (a, b) => b.todayPct - a.todayPct || a.holding.symbol.localeCompare(b.holding.symbol)
+    );
+    const gainer = byPct[0];
+    let loser = byPct[byPct.length - 1];
+    if (byPct.length > 1 && loser.holding.symbol === gainer.holding.symbol) {
+      loser = byPct[byPct.length - 2];
+    }
+    // Biggest drag: largest negative today's dollar P&L contribution (lowest todayDollar)
+    const byDollar = [...enrichedHoldings].sort(
+      (a, b) => a.todayDollar - b.todayDollar || a.holding.symbol.localeCompare(b.holding.symbol)
+    );
+    const drag = byDollar[0];
+    return { gainer, loser, drag };
+  }, [enrichedHoldings]);
 
   const sortedHoldings = useMemo(() => {
     const qLower = query.trim().toLowerCase();
-    return positions
-      .map((h) => {
-        const quote = quotes[h.symbol];
-        const last = quote?.last ?? h.averagePrice;
-        const prev = quote?.previousClose ?? last;
-        const equity = h.quantity * last;
-        const cost = h.quantity * h.averagePrice;
-        const todayDollar = h.quantity * (last - prev);
-        const todayPct = prev > 0 ? ((last - prev) / prev) * 100 : 0;
-        const totalDollar = equity - cost;
-        const totalPct = cost > 0 ? (totalDollar / cost) * 100 : 0;
-        return {
-          holding: h,
-          quote,
-          last,
-          equity,
-          todayDollar,
-          todayPct,
-          totalDollar,
-          totalPct,
-        };
-      })
+    return enrichedHoldings
       .filter((item) => {
         if (!qLower) return true;
         return (
@@ -164,98 +214,187 @@ export const HomePage: React.FC<Props> = ({
         );
       })
       .sort((a, b) => b.equity - a.equity);
-  }, [positions, quotes, query]);
+  }, [enrichedHoldings, query]);
 
-  const handleNav = (tab: NavTab) => {
-    setActiveNav(tab);
-    if (tab === "overview") {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    } else if (tab === "positions") {
-      positionsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    } else if (tab === "search") {
-      positionsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-      setTimeout(() => searchInputRef.current?.focus(), 180);
-    }
-  };
+  const [updatedLine1, updatedLine2] = formatCompactUpdatedLines(updatedAt, locale);
 
-  const renderPill = (item: (typeof sortedHoldings)[number]) => {
-    let text = "";
-    let positive = true;
+  const renderRightColumns = (item: (typeof enrichedHoldings)[number]) => {
     switch (metric) {
       case "lastPrice":
-        text = formatMoney(item.last);
-        positive = item.todayPct >= 0;
-        break;
-      case "percentChange":
-        text = formatSignedPct(item.todayPct);
-        positive = item.todayPct >= 0;
-        break;
+        return (
+          <div className="holding-right">
+            <div className="holding-primary">{formatMoney(item.last)}</div>
+            <div className={`holding-secondary ${item.todayPct >= 0 ? "up" : "down"}`}>
+              {formatSignedPct(item.todayPct)}
+            </div>
+          </div>
+        );
       case "equity":
-        text = formatMoney(item.equity);
-        positive = item.todayPct >= 0;
-        break;
+        return (
+          <div className="holding-right">
+            <div className="holding-primary">{formatMoney(item.equity)}</div>
+            <div className="holding-secondary">{formatCompactSignedDollar(item.todayDollar)}</div>
+          </div>
+        );
       case "todayReturn":
-        text = formatSignedMoney(item.todayDollar);
-        positive = item.todayDollar >= 0;
-        break;
+        return (
+          <div className="holding-right">
+            <div className={`holding-primary ${item.todayDollar >= 0 ? "up" : "down"}`}>
+              {formatCompactSignedDollar(item.todayDollar)}
+            </div>
+            <div className="holding-secondary">{formatSignedPct(item.todayPct)}</div>
+          </div>
+        );
       case "totalReturn":
-        text = formatSignedMoney(item.totalDollar);
-        positive = item.totalDollar >= 0;
-        break;
+        return (
+          <div className="holding-right">
+            <div className={`holding-primary ${item.totalDollar >= 0 ? "up" : "down"}`}>
+              {formatCompactSignedDollar(item.totalDollar)}
+            </div>
+            <div className="holding-secondary">{formatSignedPct(item.totalPct)}</div>
+          </div>
+        );
       case "totalPercentChange":
-        text = formatSignedPct(item.totalPct);
-        positive = item.totalPct >= 0;
-        break;
+        return (
+          <div className="holding-right">
+            <div className={`holding-primary ${item.totalPct >= 0 ? "up" : "down"}`}>
+              {formatSignedPct(item.totalPct)}
+            </div>
+            <div className="holding-secondary">{formatCompactSignedDollar(item.totalDollar)}</div>
+          </div>
+        );
+      case "percentChange":
+      default:
+        return (
+          <div className="holding-right">
+            <div className={`holding-primary ${item.todayPct >= 0 ? "up" : "down"}`}>
+              {formatSignedPct(item.todayPct)}
+            </div>
+            <div className="holding-secondary">{formatCompactSignedDollar(item.todayDollar)}</div>
+          </div>
+        );
     }
-    return (
-      <span className={`metric-pill ${positive ? "up-bg" : "down-bg"}`}>
-        {text}
-      </span>
-    );
   };
 
   return (
     <div className="page-shell">
-      <header className="home-top">
-        <div className="eyebrow-row">
-          <span className="eyebrow">{t.appTitle}</span>
-          <button
-            type="button"
-            className="locale-capsule"
-            data-testid="locale-capsule"
-            onClick={() => onLocaleChange(locale === "en" ? "zh" : "en")}
-            aria-label="Switch language"
-          >
-            <span className={locale === "en" ? "loc-on" : "loc-off"}>EN</span>
-            <span className="loc-sep">/</span>
-            <span className={locale === "zh" ? "loc-on" : "loc-off"}>中</span>
-          </button>
+      <header className="home-top-v2">
+        <div className="top-bar-v2">
+          <span className="eyebrow-v2">{t.appTitle}</span>
+          <div className="top-actions-v2">
+            <button
+              type="button"
+              className={`icon-action-btn${searchOpen || query ? " active" : ""}`}
+              data-testid="search-toggle-btn"
+              aria-label={t.searchLabel}
+              onClick={() => {
+                setSearchOpen((v) => {
+                  const next = !v;
+                  if (!next) setQuery("");
+                  return next;
+                });
+              }}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="11" cy="11" r="7.5" />
+                <line x1="20" y1="20" x2="16.4" y2="16.4" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="icon-action-btn"
+              data-testid="display-sheet-btn"
+              aria-label={t.displayLabel}
+              onClick={() => setDisplayOpen(true)}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="4" y1="7" x2="20" y2="7" />
+                <line x1="4" y1="17" x2="20" y2="17" />
+                <circle cx="9" cy="7" r="2.2" fill="var(--bg)" />
+                <circle cx="15" cy="17" r="2.2" fill="var(--bg)" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="locale-capsule"
+              data-testid="locale-capsule"
+              onClick={() => onLocaleChange(locale === "en" ? "zh" : "en")}
+              aria-label="Switch language"
+            >
+              <span className={locale === "en" ? "loc-on" : "loc-off"}>EN</span>
+              <span className="loc-sep">/</span>
+              <span className={locale === "zh" ? "loc-on" : "loc-off"}>中</span>
+            </button>
+          </div>
         </div>
 
-        <div className="big-value" data-testid="headline-equity">
-          {hasQuotes || series ? formatMoney(displayValue) : "—"}
-        </div>
-
-        <div className="change-row" data-testid="headline-change">
-          <span className={`change-main ${isUp ? "up" : "down"}`}>
-            <svg className="tri-icon" viewBox="0 0 10 8" aria-hidden="true">
-              {isUp ? (
-                <path d="M5 0.5L9.5 7.5H0.5L5 0.5Z" fill="currentColor" />
-              ) : (
-                <path d="M5 7.5L0.5 0.5H9.5L5 7.5Z" fill="currentColor" />
+        {(searchOpen || query) && (
+          <div className="search-bar-v2">
+            <div className="search-field-v2">
+              <svg className="search-icon-v2" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="11" cy="11" r="7.5" />
+                <line x1="20" y1="20" x2="16.4" y2="16.4" />
+              </svg>
+              <input
+                ref={searchInputRef}
+                type="text"
+                className="search-input-v2"
+                data-testid="search-input"
+                placeholder={t.searchPlaceholder}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              {query && (
+                <button
+                  type="button"
+                  className="search-clear-v2"
+                  onClick={() => setQuery("")}
+                  aria-label="Clear search"
+                >
+                  ×
+                </button>
               )}
-            </svg>
-            <span style={series ? undefined : { visibility: "hidden" }}>
-              {formatSignedMoney(displayChange)} ({formatSignedPct(displayPct)})
-            </span>
-          </span>
-          <span className="change-period" data-testid="headline-period">
-            {periodLabel}
-          </span>
-        </div>
+            </div>
+            <button
+              type="button"
+              className="search-cancel-v2"
+              onClick={() => {
+                setQuery("");
+                setSearchOpen(false);
+              }}
+            >
+              {t.cancel}
+            </button>
+          </div>
+        )}
 
-        <div className="updated-row" data-testid="updated-time">
-          {t.updatedPrefix} {formatUpdatedEt(updatedAt, locale)}
+        <div className="hero-block-v2">
+          <div className="hero-left-v2">
+            <div className="big-value-v2" data-testid="headline-equity">
+              {hasQuotes || series ? formatMoney(displayValue) : "—"}
+            </div>
+            <div className="change-row-v2" data-testid="headline-change">
+              <span className={`change-main-v2 ${isUp ? "up" : "down"}`}>
+                <svg className="tri-icon" viewBox="0 0 10 8" aria-hidden="true">
+                  {isUp ? (
+                    <path d="M5 0.5L9.5 7.5H0.5L5 0.5Z" fill="currentColor" />
+                  ) : (
+                    <path d="M5 7.5L0.5 0.5H9.5L5 7.5Z" fill="currentColor" />
+                  )}
+                </svg>
+                <span style={series ? undefined : { visibility: "hidden" }}>
+                  {formatSignedMoney(displayChange)} ({formatSignedPct(displayPct)})
+                </span>
+              </span>
+              <span className="change-period-v2" data-testid="headline-period">
+                {periodLabel}
+              </span>
+            </div>
+          </div>
+          <div className="updated-compact" data-testid="updated-time">
+            <div>{updatedLine1}</div>
+            <div>{updatedLine2}</div>
+          </div>
         </div>
 
         {isFallback && (
@@ -271,16 +410,17 @@ export const HomePage: React.FC<Props> = ({
         )}
       </header>
 
-      <section className="chart-section">
+      <section className="chart-section-v2">
         <InteractiveChart
           series={series}
           range={range}
           locale={locale}
           loading={rangeLoading}
+          compact
           onScrub={setScrubPoint}
         />
 
-        <div className="range-bar" role="tablist" aria-label="Chart range">
+        <div className="range-bar-v2" role="tablist" aria-label="Chart range">
           {RANGES.map((r) => (
             <button
               key={r}
@@ -288,7 +428,7 @@ export const HomePage: React.FC<Props> = ({
               role="tab"
               aria-selected={r === range}
               data-range-btn={r}
-              className={`range-btn ${r === range ? "active" : ""}`}
+              className={`range-btn-v2${r === range ? " active" : ""}`}
               onClick={() => onRangeChange(r)}
             >
               {r}
@@ -297,114 +437,98 @@ export const HomePage: React.FC<Props> = ({
         </div>
       </section>
 
-      {(topMovers.gainer || topMovers.loser) && (
-        <section className="top-mover-strip" data-testid="top-mover-strip" aria-label={locale === "zh" ? "今日领涨领跌" : "Top mover"}>
-          {topMovers.gainer && (
-            <button
-              type="button"
-              className="top-mover-card"
-              data-testid="top-mover-gainer"
-              data-symbol={topMovers.gainer.symbol}
-              data-pct={topMovers.gainer.pct.toFixed(4)}
-              onClick={() => navigate(`/stock/${topMovers.gainer!.symbol}`)}
-            >
-              <span className="top-mover-label">{locale === "zh" ? "今日领涨 ↗" : "Top mover ↗"}</span>
-              <span className="top-mover-bottom">
-                <span className="top-mover-sym">{topMovers.gainer.symbol}</span>
-                <span className={`top-mover-pct ${topMovers.gainer.pct >= 0 ? "up" : "down"}`}>
-                  {formatSignedPct(topMovers.gainer.pct)}
-                </span>
+      {movers.gainer && movers.loser && movers.drag && (
+        <section className="movers-strip-v2" aria-label="Today's movers">
+          <button
+            type="button"
+            className="mover-cell"
+            data-testid="mover-gainer"
+            onClick={() => navigate(`/stock/${movers.gainer!.holding.symbol}`)}
+          >
+            <div className="mover-cell-lbl">{t.topGainer}</div>
+            <div className="mover-cell-val">
+              <span className="mover-cell-sym">{movers.gainer.holding.symbol}</span>
+              <span className={`mover-cell-num ${movers.gainer.todayPct >= 0 ? "up" : "down"}`}>
+                {formatSignedPct(movers.gainer.todayPct)}
               </span>
-            </button>
-          )}
-          {topMovers.loser && (
-            <button
-              type="button"
-              className="top-mover-card"
-              data-testid="top-mover-loser"
-              data-symbol={topMovers.loser.symbol}
-              data-pct={topMovers.loser.pct.toFixed(4)}
-              onClick={() => navigate(`/stock/${topMovers.loser!.symbol}`)}
-            >
-              <span className="top-mover-label">{locale === "zh" ? "今日领跌 ↗" : "Top mover ↗"}</span>
-              <span className="top-mover-bottom">
-                <span className="top-mover-sym">{topMovers.loser.symbol}</span>
-                <span className={`top-mover-pct ${topMovers.loser.pct >= 0 ? "up" : "down"}`}>
-                  {formatSignedPct(topMovers.loser.pct)}
-                </span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className="mover-cell"
+            data-testid="mover-loser"
+            onClick={() => navigate(`/stock/${movers.loser!.holding.symbol}`)}
+          >
+            <div className="mover-cell-lbl">{t.topLoser}</div>
+            <div className="mover-cell-val">
+              <span className="mover-cell-sym">{movers.loser.holding.symbol}</span>
+              <span className={`mover-cell-num ${movers.loser.todayPct >= 0 ? "up" : "down"}`}>
+                {formatSignedPct(movers.loser.todayPct)}
               </span>
-            </button>
-          )}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className="mover-cell"
+            data-testid="mover-drag"
+            onClick={() => navigate(`/stock/${movers.drag!.holding.symbol}`)}
+          >
+            <div className="mover-cell-lbl">{t.biggestDrag}</div>
+            <div className="mover-cell-val">
+              <span className="mover-cell-sym">{movers.drag.holding.symbol}</span>
+              <span className={`mover-cell-num ${movers.drag.todayDollar >= 0 ? "up" : "down"}`}>
+                {formatCompactSignedDollar(movers.drag.todayDollar)}
+              </span>
+            </div>
+          </button>
         </section>
       )}
 
-      <section className="positions-section" ref={positionsRef}>
-        <div className="section-head">
-          <h2>{t.stocksAndEtfs}</h2>
+      <section className="positions-section-v2" ref={positionsRef}>
+        <div className="section-head-v2">
+          <h2 className="section-title-v2">
+            {t.stocksAndEtfs} · {sortedHoldings.length}
+          </h2>
           <button
             type="button"
-            className="icon-circle-btn"
-            data-testid="display-btn"
+            className="sort-caption-btn"
             onClick={() => setDisplayOpen(true)}
-            aria-label={t.displayData}
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
-              <path d="M4 6h16" />
-              <path d="M4 12h16" />
-              <path d="M4 18h16" />
-              <circle cx="9" cy="6" r="2" fill="var(--bg)" />
-              <circle cx="15" cy="12" r="2" fill="var(--bg)" />
-              <circle cx="10" cy="18" r="2" fill="var(--bg)" />
-            </svg>
+            {metric === "percentChange" ? t.byValue : t.metricLabels[metric]} ▾
           </button>
         </div>
 
-        <div className="search-wrap">
-          <input
-            ref={searchInputRef}
-            type="search"
-            className="search-input"
-            data-testid="search-input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t.searchPlaceholder}
-            aria-label={t.searchPlaceholder}
-          />
-        </div>
-
-        {sortedHoldings.length === 0 ? (
-          <p className="empty-state">{t.noMatches}</p>
-        ) : (
-          <ul className="holdings-list">
-            {sortedHoldings.map((item) => {
-              const { holding, quote } = item;
-              const qtyLabel =
-                locale === "zh"
-                  ? `${formatShares(holding.quantity)} ${t.sharesUnit}`
-                  : `${formatShares(holding.quantity)} ${
-                      holding.quantity === 1 ? t.shareUnit : t.sharesUnit
-                    }`;
+        <div className="holdings-list-v2">
+          {sortedHoldings.length === 0 ? (
+            <p className="empty-state">{t.noMatches}</p>
+          ) : (
+            sortedHoldings.map((item) => {
+              const symBars = bars1D[item.holding.symbol] || [];
               return (
-                <li key={holding.symbol} data-testid="holding-row" data-symbol={holding.symbol}>
-                  <button
-                    type="button"
-                    className="holding-row-btn"
-                    onClick={() => navigate(`/stock/${holding.symbol}`)}
-                  >
-                    <div className="holding-meta">
-                      <span className="holding-sym">{holding.symbol}</span>
-                      <span className="holding-qty">{qtyLabel}</span>
+                <button
+                  key={item.holding.symbol}
+                  type="button"
+                  className="holding-row-v2"
+                  data-holding-row={item.holding.symbol}
+                  onClick={() => navigate(`/stock/${item.holding.symbol}`)}
+                >
+                  <div className="holding-left-v2">
+                    <div className="holding-sym-v2">{item.holding.symbol}</div>
+                    <div className="holding-meta-v2">
+                      {formatMoney(item.equity)} · {item.weightPct.toFixed(1)}%
                     </div>
-                    <div className="holding-spark">
-                      <Sparkline quote={quote} bars={bars1D[holding.symbol] || []} />
-                    </div>
-                    <div className="holding-pill">{renderPill(item)}</div>
-                  </button>
-                </li>
+                  </div>
+                  <div className="holding-spark-v2">
+                    <Sparkline quote={item.quote} bars={symBars} />
+                  </div>
+                  {renderRightColumns(item)}
+                </button>
               );
-            })}
-          </ul>
-        )}
+            })
+          )}
+        </div>
       </section>
 
       <DisplaySheet
@@ -414,8 +538,6 @@ export const HomePage: React.FC<Props> = ({
         onSelect={onMetricChange}
         onClose={() => setDisplayOpen(false)}
       />
-
-      <BottomNav active={activeNav} locale={locale} onSelect={handleNav} />
     </div>
   );
 };

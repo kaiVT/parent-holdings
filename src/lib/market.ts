@@ -101,22 +101,43 @@ export async function fetchQuotes(
       const sym = String(q.symbol || "").toUpperCase();
       if (!sym) continue;
       const last = parseNum(q.last);
-      const prev = parseNum(q.previous_day_closing);
-      const chg = parseNum(q.change);
-      const pct = parseNum(q.change_pct);
-      const safeLast = Number.isFinite(last) && last > 0 ? last : prev;
-      const safePrev = Number.isFinite(prev) && prev > 0 ? prev : safeLast;
+      const rawPrev = parseNum(q.previous_day_closing);
+      const rawChg = parseNum(q.change);
+      const rawPct = parseNum(q.change_pct);
+      const safeLast = Number.isFinite(last) && last > 0 ? last : rawPrev;
       if (!Number.isFinite(safeLast) || safeLast <= 0) continue;
+
+      // After-hours / overnight, CNBC rolls previous_day_closing onto today's close
+      // (so rawPrev === safeLast) while keeping the session's real change & change_pct.
+      // Prioritize change / change_pct to derive the effective session baseline.
+      let effectivePrev = Number.isFinite(rawPrev) && rawPrev > 0 ? rawPrev : safeLast;
+      const prevCollapsed = Math.abs(effectivePrev - safeLast) < 1e-6;
+      if (prevCollapsed && Number.isFinite(rawChg) && Math.abs(rawChg) > 1e-6) {
+        const derived = safeLast - rawChg;
+        if (derived > 0) effectivePrev = derived;
+      } else if (
+        prevCollapsed &&
+        Number.isFinite(rawPct) &&
+        Math.abs(rawPct) > 1e-6 &&
+        rawPct > -99.9
+      ) {
+        const derived = safeLast / (1 + rawPct / 100);
+        if (derived > 0) effectivePrev = derived;
+      }
+
+      const effectiveChange = Number.isFinite(rawChg) ? rawChg : safeLast - effectivePrev;
+      const effectivePct = Number.isFinite(rawPct)
+        ? rawPct
+        : effectivePrev > 0
+        ? (effectiveChange / effectivePrev) * 100
+        : 0;
+
       quotes[sym] = {
         symbol: sym,
         last: safeLast,
-        previousClose: safePrev,
-        change: Number.isFinite(chg) ? chg : safeLast - safePrev,
-        changePct: Number.isFinite(pct)
-          ? pct
-          : safePrev > 0
-          ? ((safeLast - safePrev) / safePrev) * 100
-          : 0,
+        previousClose: effectivePrev,
+        change: effectiveChange,
+        changePct: effectivePct,
         lastTime: String(q.last_time || ""),
         lastTimeDate: String(q.last_timedate || ""),
         marketStatus: String(q.curmktstatus || ""),

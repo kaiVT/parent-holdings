@@ -19,7 +19,6 @@ import {
   type Quote,
 } from "../lib/market";
 import { InteractiveChart } from "../components/InteractiveChart";
-import { BottomNav, type NavTab } from "../components/BottomNav";
 import { EditPositionSheet, type EditMode } from "../components/EditPositionSheet";
 
 interface Props {
@@ -37,7 +36,6 @@ export const StockDetailPage: React.FC<Props> = ({
   locale,
   onLocaleChange,
   onUpdatePosition,
-  onNavigateWithFocus,
 }) => {
   const { symbol = "" } = useParams();
   const navigate = useNavigate();
@@ -107,17 +105,6 @@ export const StockDetailPage: React.FC<Props> = ({
     return buildSingleStockSeries(range, holding, quote, bars);
   }, [range, holding, quote, bars]);
 
-  const handleNav = (tab: NavTab) => {
-    if (tab === "overview") {
-      navigate("/");
-    } else if (tab === "positions") {
-      onNavigateWithFocus("positions");
-      navigate("/");
-    } else if (tab === "search") {
-      onNavigateWithFocus("search");
-      navigate("/");
-    }
-  };
 
   if (!holding) {
     return (
@@ -138,7 +125,6 @@ export const StockDetailPage: React.FC<Props> = ({
         <button type="button" className="btn-primary" onClick={() => navigate("/")}>
           {t.backHome}
         </button>
-        <BottomNav active="positions" locale={locale} onSelect={handleNav} />
       </div>
     );
   }
@@ -160,8 +146,9 @@ export const StockDetailPage: React.FC<Props> = ({
   const costBasis = holding.quantity * holding.averagePrice;
   const diversityPct =
     totalPortfolioEquity > 0 ? (marketValue / totalPortfolioEquity) * 100 : 0;
-  const todayDollar = holding.quantity * (livePrice - prevClose);
-  const todayPct = prevClose > 0 ? ((livePrice - prevClose) / prevClose) * 100 : 0;
+  const perShareToday = quote ? quote.change : livePrice - prevClose;
+  const todayDollar = holding.quantity * perShareToday;
+  const todayPct = quote ? quote.changePct : prevClose > 0 ? ((livePrice - prevClose) / prevClose) * 100 : 0;
   const totalDollar = marketValue - costBasis;
   const totalPct = costBasis > 0 ? (totalDollar / costBasis) * 100 : 0;
 
@@ -361,7 +348,6 @@ export const StockDetailPage: React.FC<Props> = ({
         onClose={() => setEditMode(null)}
       />
 
-      <BottomNav active="positions" locale={locale} onSelect={handleNav} />
     </div>
   );
 };

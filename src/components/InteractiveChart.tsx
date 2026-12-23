@@ -7,6 +7,7 @@ interface Props {
   range: RangeKey;
   locale: Locale;
   loading?: boolean;
+  compact?: boolean;
   onScrub: (point: ChartPoint | null) => void;
 }
 
@@ -20,8 +21,10 @@ export const InteractiveChart: React.FC<Props> = ({
   range,
   locale,
   loading,
+  compact = false,
   onScrub,
 }) => {
+  const vbH = compact ? 128 : VB_H;
   const gradId = useId().replace(/:/g, "");
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [scrubIdx, setScrubIdx] = useState<number | null>(null);
@@ -32,7 +35,7 @@ export const InteractiveChart: React.FC<Props> = ({
   if (!series || series.points.length === 0) {
     return (
       <div className="chart-block">
-        <div className="chart-wrap chart-skeleton" aria-busy={loading ? "true" : "false"} />
+        <div className={`chart-wrap chart-skeleton${compact ? " compact" : ""}`} aria-busy={loading ? "true" : "false"} />
         {range === "1D" && (
           <div className="chart-axis">
             <span>{t.axisOpen}</span>
@@ -52,7 +55,7 @@ export const InteractiveChart: React.FC<Props> = ({
 
   const toX = (xFrac: number) => Math.max(0, Math.min(VB_W, xFrac * VB_W));
   const toY = (v: number) =>
-    PAD_TOP + (1 - (v - minVal) / span) * (VB_H - PAD_TOP - PAD_BOT);
+    PAD_TOP + (1 - (v - minVal) / span) * (vbH - PAD_TOP - PAD_BOT);
 
   const coords = pts.map((p) => ({
     x: toX(p.xFrac),
@@ -68,9 +71,9 @@ export const InteractiveChart: React.FC<Props> = ({
   const lastCoord = coords[coords.length - 1];
   const baselineY = toY(series.baseline);
 
-  const areaPath = `${linePath} L${lastCoord.x.toFixed(2)},${VB_H} L${firstCoord.x.toFixed(
+  const areaPath = `${linePath} L${lastCoord.x.toFixed(2)},${vbH} L${firstCoord.x.toFixed(
     2
-  )},${VB_H} Z`;
+  )},${vbH} Z`;
 
   const strokeColor = series.isUp ? "var(--up)" : "var(--down)";
 
@@ -147,7 +150,7 @@ export const InteractiveChart: React.FC<Props> = ({
     >
       <div
         ref={wrapRef}
-        className="chart-wrap"
+        className={`chart-wrap${compact ? " compact" : ""}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={clearScrub}
@@ -158,7 +161,7 @@ export const InteractiveChart: React.FC<Props> = ({
       >
         <svg
           className="chart-svg"
-          viewBox={`0 0 ${VB_W} ${VB_H}`}
+          viewBox={`0 0 ${VB_W} ${vbH}`}
           preserveAspectRatio="none"
           aria-hidden="true"
         >
@@ -195,7 +198,7 @@ export const InteractiveChart: React.FC<Props> = ({
               x1={activeCoord.x.toFixed(2)}
               y1="0"
               x2={activeCoord.x.toFixed(2)}
-              y2={VB_H}
+              y2={vbH}
               stroke={strokeColor}
               strokeOpacity="0.45"
               strokeWidth="1.2"
