@@ -1,0 +1,657 @@
+// Deterministic mobile regression checks. Every bug fix must add an assertion here.
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const BASE = "/parent-holdings/";
+const EVIDENCE = path.join(ROOT, "verify-evidence");
+const FIXED_NOW = new Date("2026-12-23T17:00:00Z");
+const results = [];
+const errors = [];
+const unexpected = [];
+const requests = [];
+let server;
+let browser;
+let page;
+let context;
+
+async function loadPlaywright() {
+  const home = os.homedir();
+  const cache = path.join(home, ".local", "share", "app-verify");
+  const candidates = [
+    process.env.PLAYWRIGHT_MODULE,
+    path.join(ROOT, "package.json"),
+    path.join(cache, "package.json"),
+    "/workspace/verify-tools/package.json",
+    path.join(home, ".local/lib/python3.13/site-packages/playwright/driver/package/package.json"),
+  ].filter(Boolean);
+  for (const base of ["/usr/local/lib/pnpm/5/.pnpm", "/var/tmp/sand-playwright-runtime"]) {
+    try {
+      for (const entry of fs.readdirSync(base).sort()) {
+        candidates.push(path.join(base, entry, "node_modules", "package.json"));
+      }
+    } catch {}
+  }
+  for (const candidate of candidates) {
+    for (const name of ["playwright-core", "playwright"]) {
+      try {
+        const req = createRequire(candidate);
+        if (candidate.endsWith("/package.json") && fs.existsSync(candidate)) {
+          const pkg = JSON.parse(fs.readFileSync(candidate, "utf8"));
+          if (pkg.name === name) return req(path.dirname(candidate));
+        }
+        return req(req.resolve(name));
+      } catch {}
+    }
+  }
+  console.log("Installing reusable Playwright (using system Chrome)...");
+  fs.mkdirSync(cache, { recursive: true });
+  const install = spawnSync("npm", ["install", "--prefix", cache, "--no-audit", "--no-fund", "--save-exact", "playwright-core@1.59.1"], {
+    encoding: "utf8",
+    env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
+  });
+  if (install.status !== 0) throw new Error("Could not install Playwright: " + (install.stderr || install.error || ""));
+  return createRequire(path.join(cache, "package.json"))("playwright-core");
+}
+
+async function check(name, fn) {
+  try {
+    const detail = await fn();
+    results.push({ name, status: "PASS", detail: detail == null ? "" : String(detail) });
+    return true;
+  } catch (e) {
+    results.push({ name, status: "FAIL", detail: String(e?.message || e).replace(/\s+/g, " ").slice(0, 600) });
+    return false;
+  }
+}
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+async function startServer() {
+  const dist = path.join(ROOT, "dist");
+  server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (!url.pathname.startsWith(BASE)) {
+        res.writeHead(404).end("Not found");
+        return;
+      }
+      let file = path.resolve(dist, "." + path.sep + decodeURIComponent(url.pathname.slice(BASE.length)));
+      if (file !== dist && !file.startsWith(dist + path.sep)) {
+        res.writeHead(403).end("Forbidden");
+        return;
+      }
+      let stat = await fsp.stat(file).catch(() => null);
+      if (stat?.isDirectory()) {
+        file = path.join(file, "index.html");
+        stat = await fsp.stat(file).catch(() => null);
+      }
+      if (!stat?.isFile() && !path.extname(file) && fs.existsSync(file + ".html")) {
+        file += ".html";
+        stat = await fsp.stat(file);
+      }
+      if (!stat?.isFile()) {
+        res.writeHead(404).end("Not found");
+        return;
+      }
+      const body = await fsp.readFile(file);
+      res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "application/octet-stream", "Cache-Control": "no-store" });
+      res.end(body);
+    } catch {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return "http://127.0.0.1:" + server.address().port;
+}
+
+async function settle(ms = 120) {
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  if (ms) await page.waitForTimeout(ms);
+}
+
+async function shot(name) {
+  await settle();
+  const file = path.join(EVIDENCE, name);
+  await page.screenshot({ path: file, animations: "disabled" });
+  assert(fs.statSync(file).size > 0, name + " is empty");
+}
+
+async function layout() {
+  const m = await page.evaluate(() => ({
+    scrollWidth: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
+    clientWidth: document.documentElement.clientWidth,
+    width: innerWidth,
+    height: innerHeight,
+    dpr: devicePixelRatio,
+  }));
+  assert.equal(m.width, 390);
+  assert.equal(m.height, 844);
+  assert.equal(m.dpr, 2);
+  assert(m.scrollWidth <= m.clientWidth, "Horizontal overflow: " + JSON.stringify(m));
+  return m;
+}
+
+
+const fontCache = new Map();
+async function cachedFont(url, userAgent) {
+  if (!fontCache.has(url)) {
+    fontCache.set(url, (async () => {
+      const { createHash } = await import("node:crypto");
+      const dir = path.join(os.homedir(), ".cache", "app-verify-fonts");
+      const key = createHash("sha256").update(url + "|" + (userAgent || "")).digest("hex");
+      const file = path.join(dir, key);
+      const type = new URL(url).hostname === "fonts.googleapis.com" ? "text/css" : "font/woff2";
+      try {
+        return { type, body: await fsp.readFile(file) };
+      } catch {}
+      try {
+        const response = await fetch(url, { headers: userAgent ? { "User-Agent": userAgent } : {}, signal: AbortSignal.timeout(5000) });
+        if (!response.ok) throw new Error("Font HTTP " + response.status);
+        const body = Buffer.from(await response.arrayBuffer());
+        await fsp.mkdir(dir, { recursive: true });
+        await fsp.writeFile(file, body);
+        return { type, body };
+      } catch {
+        // Offline fallback: use installed system fonts without failing deterministic checks.
+        return { type, body: "" };
+      }
+    })());
+  }
+  return fontCache.get(url);
+}
+
+let origin;
+let chromium;
+async function openPage({ theme = "light", lang = "zh", storage = {}, route = "", hold = null } = {}) {
+  if (context) await context.close();
+  context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+    locale: lang === "zh" ? "zh-CN" : "en-US",
+    timezoneId: "America/New_York",
+    colorScheme: theme === "dark" ? "dark" : "light",
+    reducedMotion: "reduce",
+    serviceWorkers: "block",
+  });
+  await context.addInitScript((values) => {
+    for (const [k, v] of Object.entries(values)) localStorage.setItem(k, v);
+  }, storage);
+  page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  await page.clock.setFixedTime(FIXED_NOW);
+  page.on("console", msg => {
+    if (msg.type() === "error") errors.push("console: " + msg.text());
+  });
+  page.on("pageerror", err => errors.push("pageerror: " + err.message));
+  page.on("request", req => requests.push(req.url()));
+  await context.route("**/*", async (r) => {
+    const url = r.request().url();
+    try {
+      if (url.startsWith(origin + "/")) {
+        if (url.endsWith("/fallback-history.json")) {
+          return await r.fulfill({ status:200, contentType:"application/json", body:JSON.stringify({ ranges:{} }) });
+        }
+        return await r.continue();
+      }
+      if (hold) await hold(url);
+      const parsed = new URL(url);
+      if (parsed.hostname === "fonts.googleapis.com" || parsed.hostname === "fonts.gstatic.com") {
+        const font = await cachedFont(url, r.request().headers()["user-agent"]);
+        return await r.fulfill({
+          status: 200,
+          contentType: font.type,
+          headers: { "Access-Control-Allow-Origin": "*" },
+          body: font.body,
+        });
+      }
+      const mocked = mock(url);
+      if (mocked !== undefined) {
+        return await r.fulfill({
+          status: 200,
+          contentType: typeof mocked === "string" ? "text/csv; charset=utf-8" : "application/json",
+          headers: { "Access-Control-Allow-Origin": "*" },
+          body: typeof mocked === "string" ? mocked : JSON.stringify(mocked),
+        });
+      }
+      unexpected.push(url);
+      await r.abort("blockedbyclient");
+    } catch (e) {
+      if (!/closed|canceled|cancelled|already handled/i.test(String(e))) errors.push("routing: " + String(e));
+    }
+  });
+  await page.goto(origin + BASE + route, { waitUntil: hold ? "domcontentloaded" : "networkidle", timeout: 15000 });
+}
+
+async function run(testFn, screenshots) {
+  const started = Date.now();
+  let cleaning = false;
+  const cleanup = async () => {
+    if (cleaning) return;
+    cleaning = true;
+    try { if (browser) await browser.close(); } catch {}
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise(resolve => server.close(resolve));
+    }
+  };
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.once(signal, async () => {
+      await cleanup();
+      process.exit(1);
+    });
+  }
+  try {
+    fs.mkdirSync(EVIDENCE, { recursive: true });
+    for (const name of screenshots) fs.rmSync(path.join(EVIDENCE, name), { force: true });
+    const built = await check("Production build", async () => {
+      // Preserve tracked TypeScript build metadata so verification leaves the checkout clean.
+      const cacheFile = path.join(ROOT, "tsconfig.tsbuildinfo");
+      const previousCache = fs.existsSync(cacheFile) ? fs.readFileSync(cacheFile) : null;
+      let b;
+      try {
+        b = spawnSync("npm", ["run", "build"], { cwd: ROOT, encoding: "utf8" });
+      } finally {
+        if (previousCache) fs.writeFileSync(cacheFile, previousCache);
+        else fs.rmSync(cacheFile, { force: true });
+      }
+      if (b.status !== 0) {
+        console.error(b.stdout || "", b.stderr || "");
+        throw new Error("npm run build failed");
+      }
+    });
+    if (built) {
+      const ready = await check("Local server and Chrome", async () => {
+        origin = await startServer();
+        ({ chromium } = await loadPlaywright());
+        const executablePath = fs.existsSync("/usr/bin/google-chrome") ? "/usr/bin/google-chrome" : undefined;
+        browser = await chromium.launch({ executablePath, headless: true });
+      });
+      if (ready) {
+        try {
+          await testFn();
+        } catch (e) {
+          results.push({ name: "Test execution", status: "FAIL", detail: String(e?.stack || e).slice(0, 1200) });
+        }
+      }
+      await check("No console or uncaught page errors", async () => {
+        assert.equal(errors.length, 0, errors.join(" | "));
+      });
+      await check("No unexpected network requests", async () => {
+        assert.equal(unexpected.length, 0, [...new Set(unexpected)].join(" | "));
+      });
+      await check("Evidence screenshots", async () => {
+        for (const name of screenshots) {
+          const file = path.join(EVIDENCE, name);
+          assert(fs.existsSync(file) && fs.statSync(file).size > 0, "Missing screenshot: " + name);
+          const png = fs.readFileSync(file);
+          assert.equal(png.readUInt32BE(16), 780, name + " width");
+          assert.equal(png.readUInt32BE(20), 1688, name + " height");
+        }
+        return screenshots.length + " screenshots in verify-evidence/";
+      });
+    }
+  } catch (e) {
+    results.push({ name: "Runner", status: "FAIL", detail: String(e?.stack || e) });
+  } finally {
+    await cleanup();
+  }
+  console.log("#  | Status | Check | Details");
+  console.log("---+--------+-------+--------");
+  results.forEach((r, i) => console.log(String(i + 1).padEnd(2) + " | " + r.status.padEnd(6) + " | " + r.name + (r.detail ? " | " + r.detail : "")));
+  const passed = results.filter(r => r.status === "PASS").length;
+  const failed = results.filter(r => r.status === "FAIL").length;
+  console.log(BASE + ": " + passed + " PASS, " + failed + " FAIL (" + ((Date.now() - started) / 1000).toFixed(1) + "s)");
+  fs.writeFileSync(path.join(EVIDENCE, "results.json"), JSON.stringify({ results, passed, failed }, null, 2) + "\n");
+  process.exitCode = failed ? 1 : 0;
+}
+
+// Loading checks: baseline behavior is always tested. #10 and #11 become strict automatically
+// when their implementation is present, or when --strict-loading is passed.
+const unknownArgs = process.argv.slice(2).filter(a => a !== "--strict-loading");
+if (unknownArgs.length) {
+  console.error("Unknown argument(s): " + unknownArgs.join(", "));
+  process.exit(2);
+}
+const ancestor = spawnSync("git", ["merge-base", "--is-ancestor", "0bd9db3", "HEAD"], { cwd: ROOT, encoding: "utf8" });
+const implemented = fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf8").includes("chart1DMissing")
+  || fs.readFileSync(path.join(ROOT, "src/pages/HomePage.tsx"), "utf8").includes("chart1DMissing");
+const STRICT_LOADING = process.argv.includes("--strict-loading") || ancestor.status === 0 || implemented;
+console.log("Loading checks: " + (STRICT_LOADING ? "STRICT (#10 and #11 enforced)" : "baseline (#10 and #11 not present on this checkout; reported as pending)"));
+
+const holdings = [...fs.readFileSync(path.join(ROOT, "src/data/holdings.ts"), "utf8")
+  .matchAll(/\{\s*symbol:\s*"([^"]+)".*?quantity:\s*([\d.]+).*?averagePrice:\s*([\d.]+)/g)]
+  .map((m, i) => ({ symbol:m[1], quantity:Number(m[2]), price:Number(m[3]), index:i }));
+const EXPECTED = ["APP","ASTS","AVGO","BMNR","CRCL","CRDO","CRWV","DRAM","FIG","GEMI","GOOG","HD","HOOD","HROW","MAGS","NCLD","NVDA","ORCL","QQQ","RCL","SCHG","SMH","SOXX","SPY","TSLA","VOO","VST","WMT"];
+
+let flat = false;
+let missing = new Set();
+const NOW = FIXED_NOW.getTime();
+
+function prices(symbol) {
+  const h = holdings.find(h => h.symbol === symbol);
+  const previous = Number((h?.price || 100).toFixed(2));
+  const delta = flat ? 0 : Number((previous * ((h?.index || 0) % 3 === 0 ? -0.01 : 0.012)).toFixed(2));
+  return { previous, last:Number((previous + delta).toFixed(2)), delta };
+}
+
+function bar(t, close) {
+  const et = new Date(t - 5 * 3600 * 1000).toISOString();
+  const c = String(Number(close).toFixed(4));
+  return {
+    close:c, high:c, low:c, open:c,
+    tradeTime:et.slice(0,19).replace(/[-T:]/g, ""),
+    tradeTimeinMills:t,
+    volume:1000,
+  };
+}
+
+function mock(raw) {
+  const url = new URL(raw);
+  if (url.hostname === "quote.cnbc.com" && url.pathname.includes("restQuote")) {
+    const symbols = (url.searchParams.get("symbols") || "").split(/[|,]/).filter(Boolean);
+    return {
+      FormattedQuoteResult: {
+        FormattedQuote: symbols.map(symbol => {
+          const p = prices(symbol);
+          return {
+            symbol,
+            last:String(p.last),
+            previous_day_closing:String(p.previous),
+            change:String(p.delta),
+            change_pct:(p.delta / p.previous * 100).toFixed(2) + "%",
+            last_time:"2026-12-23T12:00:00.000-05:00",
+            last_timedate:"12/23/26 EST",
+            curmktstatus:"REG_MKT",
+          };
+        }),
+      },
+    };
+  }
+  if (url.hostname === "ts-api.cnbc.com") {
+    const match = url.pathname.match(/charts\/(\w+)\.json/);
+    const symbol = url.searchParams.get("symbol");
+    if (!match || !symbol) return undefined;
+    const kind = match[1];
+    if (kind === "1D" && missing.has(symbol)) return { barData:{ priceBars:[] } };
+    const p = prices(symbol);
+    const bars = [];
+    if (kind === "1D") {
+      const start = Date.parse("2026-12-23T14:30:00Z");
+      for (let t = start, i = 0; t <= NOW; t += 5 * 60000, i++) {
+        const f = (t - start) / (NOW - start);
+        const wave = flat ? 0 : Math.sin(i / 3) * p.previous * 0.001 * (1 - f);
+        bars.push(bar(t, p.previous + (p.last - p.previous) * f + wave));
+      }
+    } else {
+      const count = kind === "5D" ? 5 : 30;
+      for (let t = Date.parse("2026-12-22T14:30:00Z"); bars.length < count; t -= 86400000) {
+        const day = new Date(t).getUTCDay();
+        if (day !== 0 && day !== 6) bars.unshift(bar(t, p.previous));
+      }
+    }
+    return { barData:{ symbol, priceBars:bars } };
+  }
+  return undefined;
+}
+
+async function open({ lang = "zh", theme = "light", route = "", hold = null } = {}) {
+  await openPage({
+    lang, theme, route, hold,
+    storage:{
+      "parent-holdings.locale.v1":lang,
+      "parent-holdings.theme.v1":theme,
+    },
+  });
+}
+
+async function cleanText() {
+  const text = await page.locator("body").innerText();
+  assert(!/NaN|undefined|Infinity/.test(text), "Invalid visible value: " + text.match(/.{0,40}(NaN|undefined|Infinity).{0,40}/s)?.[0]);
+  return text;
+}
+
+async function renderedRows() {
+  return page.locator("[data-holding-row]").evaluateAll(els => els.map(el => el.getAttribute("data-holding-row")));
+}
+
+async function readyHome() {
+  await page.locator('[data-testid="headline-equity"]').waitFor();
+  await page.locator(".chart-block svg.chart-svg").waitFor();
+  await page.locator("[data-holding-row]").first().waitFor();
+  await settle();
+}
+
+function expectedTotal() {
+  return holdings.reduce((sum, h) => sum + h.quantity * prices(h.symbol).last, 0);
+}
+
+async function assertHome(lang, theme) {
+  await readyHome();
+  await cleanText();
+  await layout();
+  const state = await page.evaluate(() => ({
+    lang:document.documentElement.lang,
+    theme:document.documentElement.getAttribute("data-theme"),
+    background:getComputedStyle(document.body).backgroundColor,
+  }));
+  assert.equal(state.theme, theme);
+  const activeLocale = await page.locator('[data-testid="locale-capsule"] .loc-on').innerText();
+  assert.equal(activeLocale.trim(), lang === "zh" ? "中" : "EN", "Wrong active locale");
+  const nav = await page.locator("[data-testid=headline-period]").innerText();
+  assert.equal(/[\u4e00-\u9fff]/.test(nav), lang === "zh", "Wrong navigation language: " + nav);
+  const total = await page.locator('[data-testid="headline-equity"]').innerText();
+  const numeric = Number(total.replace(/[^0-9.-]/g, ""));
+  assert(Math.abs(numeric - expectedTotal()) <= 1, "Total " + total + " differs from expected " + expectedTotal().toFixed(2));
+  const change = await page.locator('[data-testid="headline-change"]').innerText();
+  assert(/\d/.test(change), "Missing portfolio change");
+  const chart = await page.locator(".chart-block svg.chart-svg").evaluate(svg => {
+    const r = svg.getBoundingClientRect();
+    const paths = [...svg.querySelectorAll("path")].map(p => p.getAttribute("d") || "");
+    return { width:r.width, height:r.height, left:r.left, right:r.right, paths };
+  });
+  assert(chart.width > 200 && chart.height > 60, "Chart is too small");
+  assert(chart.left >= -1 && chart.right <= 391, "Chart extends outside viewport");
+  assert(chart.paths.some(p => p.length > 20), "Chart has no plotted line");
+  assert(!chart.paths.some(p => /NaN|Infinity|undefined/.test(p)), "Chart contains invalid coordinates");
+  assert.equal(await page.locator(".chart-skeleton").count(), 0);
+  return total;
+}
+
+function gate(match) {
+  let release;
+  const promise = new Promise(r => { release = r; });
+  let count = 0;
+  const hold = async url => {
+    if (match(url)) {
+      count++;
+      await promise;
+    }
+  };
+  return { hold, release, count:() => count };
+}
+
+async function waitFor(fn, timeout = 5000) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    if (await fn()) return;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  throw new Error("Timed out waiting for condition");
+}
+
+async function loadingCheck(name, fn) {
+  if (STRICT_LOADING) return check(name, fn);
+  try {
+    const detail = await fn();
+    results.push({ name, status:"PASS", detail:detail == null ? "" : String(detail) });
+  } catch (e) {
+    results.push({
+      name,
+      status:"PENDING",
+      detail:"Known pre-fix behavior; becomes a failure after #10/#11 or with --strict-loading. "
+        + String(e?.message || e).split("\n")[0].slice(0,240),
+    });
+  }
+}
+
+async function tests() {
+  const backgrounds = {};
+  for (const lang of ["zh","en"]) {
+    for (const theme of ["light","dark"]) {
+      await check(lang + " " + theme + ": totals, chart, and mobile layout", async () => {
+        await open({ lang, theme });
+        const total = await assertHome(lang, theme);
+        backgrounds[lang + theme] = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await shot(lang + "-" + theme + ".png");
+        await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+        await settle(50);
+        await layout();
+        await cleanText();
+        return "Total " + total;
+      });
+      await check(lang + " " + theme + ": all 28 holdings including SOXX", async () => {
+        const actual = await renderedRows();
+        assert.equal(actual.length, 28);
+        assert.deepEqual([...actual].sort(), [...EXPECTED].sort());
+        assert(actual.includes("SOXX"));
+        const texts = await page.locator("[data-holding-row]").allInnerTexts();
+        assert(texts.every(t => /\d/.test(t) && !/NaN|undefined|Infinity/.test(t)), "Invalid holding row");
+        return "28 holdings";
+      });
+    }
+    await check(lang + ": light and dark themes differ", async () => {
+      assert(backgrounds[lang + "light"] && backgrounds[lang + "dark"]);
+      assert.notEqual(backgrounds[lang + "light"], backgrounds[lang + "dark"]);
+    });
+  }
+
+  await check("Delayed home quotes: valid loading state and recovery", async () => {
+    const g = gate(url => url.includes("restQuote"));
+    try {
+      await open({ hold:g.hold });
+      await waitFor(() => g.count() > 0);
+      await page.locator(".hero-block-v2").waitFor();
+      await settle(300);
+      await cleanText();
+      await layout();
+      const during = await page.locator('[data-testid="headline-equity"]').innerText();
+      g.release();
+      const after = await assertHome("zh", "light");
+      return "Delayed total: " + during + "; loaded total: " + after;
+    } finally {
+      g.release();
+    }
+  });
+
+  for (const lang of ["zh","en"]) {
+    const g = gate(url => url.includes("restQuote"));
+    try {
+      await check(lang + ": delayed stock quotes load correct price", async () => {
+        await open({ lang, route:"stock/NVDA/", hold:g.hold });
+        await waitFor(() => g.count() > 0);
+        await page.locator('[data-testid="stock-change"]').waitFor({ state:"attached" });
+        await settle(300);
+        await cleanText();
+        await layout();
+      });
+      await loadingCheck(lang + ": #11 no false zero or arrow before stock quote", async () => {
+        const state = await page.locator('[data-testid="stock-change"]').evaluate(el => {
+          const parent = el.closest(".change-main");
+          const visible = e => {
+            if (!e) return false;
+            const cs = getComputedStyle(e);
+            return cs.visibility !== "hidden" && cs.display !== "none" && Number(cs.opacity) > 0;
+          };
+          return {
+            text:visible(el) ? el.textContent.trim() : "",
+            arrows:[...(parent?.querySelectorAll("svg") || [])].filter(visible).length,
+          };
+        });
+        assert(!/\$0\.00\s*\(0\.00%\)/.test(state.text), "Displayed false zero change: " + state.text);
+        assert.equal(state.arrows, 0, "Displayed an arrow before quote arrived");
+      });
+      await check(lang + ": stock quote updates after delayed response", async () => {
+        g.release();
+        const p = prices("NVDA");
+        await page.waitForFunction(expected => {
+          const el = document.querySelector('[data-testid="stock-price"]');
+          return el && Math.abs(Number(el.textContent.replace(/[^0-9.-]/g, "")) - expected) < 0.011;
+        }, p.last);
+        const change = await page.locator('[data-testid="stock-change"]').innerText();
+        assert(change.includes(Math.abs(p.delta).toFixed(2)), "Wrong stock change: " + change);
+        await cleanText();
+        await layout();
+        return change;
+      });
+    } finally {
+      g.release();
+    }
+  }
+
+  await check("#11 genuinely unchanged stock still shows zero change", async () => {
+    flat = true;
+    try {
+      await open({ lang:"en", route:"stock/NVDA/" });
+      await page.waitForFunction(() => document.querySelector('[data-testid="stock-change"]')?.textContent.includes("$0.00 (0.00%)"));
+      assert(await page.locator('[data-testid="stock-change"]').isVisible());
+    } finally {
+      flat = false;
+    }
+  });
+
+  await loadingCheck("#10 one missing chart symbol shows estimated chart within 5s", async () => {
+    missing = new Set(["NVDA"]);
+    try {
+      const start = Date.now();
+      await open({ lang:"zh" });
+      await page.locator(".chart-block svg.chart-svg").waitFor({ timeout:Math.max(100, 5000 - (Date.now() - start)) });
+      const note = await page.locator(".chart-block").innerText();
+      assert(note.includes("NVDA") && note.includes("估算"), "Missing estimate explanation: " + note);
+      await cleanText();
+      await layout();
+      return (Date.now() - start) + "ms";
+    } finally {
+      missing = new Set();
+    }
+  });
+
+  await loadingCheck("#10 unavailable chart explains missing data", async () => {
+    missing = new Set(EXPECTED);
+    try {
+      await open({ lang:"zh" });
+      await page.getByText("走势图暂时取不到", { exact:true }).waitFor({ timeout:6000 });
+      assert.equal(await page.locator(".chart-block svg.chart-svg").count(), 0);
+      await cleanText();
+      await layout();
+    } finally {
+      missing = new Set();
+    }
+  });
+}
+
+await run(tests, ["zh-light.png","zh-dark.png","en-light.png","en-dark.png"]);
