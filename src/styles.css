@@ -1321,3 +1321,186 @@ input {
 .detail-updated {
   padding-bottom: 2px;
 }
+
+/* Add stock sheet */
+.add-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 46px;
+  padding: 0 14px;
+  border-radius: 12px;
+  background: var(--field);
+  margin-bottom: 8px;
+}
+.add-search svg {
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+  flex: none;
+}
+.add-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  outline: 0;
+  color: var(--ink);
+  font-size: 16px;
+  text-transform: uppercase;
+}
+.add-search input::placeholder {
+  text-transform: none;
+  color: var(--muted);
+}
+.add-clear {
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.add-match {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 0;
+  border: 0;
+  border-bottom: 0.5px solid var(--hairline);
+  background: transparent;
+  text-align: left;
+  color: var(--ink);
+}
+.add-match-btn {
+  cursor: pointer;
+}
+.add-match-left {
+  min-width: 0;
+}
+.add-sym {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.2px;
+}
+.add-name {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.add-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+}
+.add-price {
+  text-align: right;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.add-price small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.add-chev {
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+  flex: none;
+}
+.add-selected {
+  padding: 0 0 16px;
+  border-bottom: 0.5px solid var(--hairline);
+}
+.add-msg {
+  margin: 0;
+  padding: 16px 0;
+  font-size: 14px;
+  color: var(--muted);
+  border-bottom: 0.5px solid var(--hairline);
+}
+.add-inputwrap {
+  position: relative;
+  display: block;
+}
+.add-inputwrap input {
+  width: 100%;
+  display: block;
+}
+.add-currency {
+  position: absolute;
+  left: 14px;
+  top: 0;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  color: var(--muted);
+  font-size: 16px;
+}
+.add-inputwrap input.add-dollar {
+  padding-left: 30px;
+}
+.add-total {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 14px;
+  color: var(--muted);
+}
+.add-total strong {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.add-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+.add-review {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.add-reviewlist {
+  display: flex;
+  flex-direction: column;
+}
+.add-reviewrow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 47px;
+  border-bottom: 0.5px solid var(--hairline);
+  font-size: 16px;
+}
+.add-reviewrow:last-child {
+  border-bottom: 0;
+}
+.add-reviewrow span:first-child {
+  color: var(--muted);
+}
+.add-reviewrow strong {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.btn-secondary.add-cancel {
+  width: 100%;
+  margin-top: 12px;
+  color: var(--ink);
+}

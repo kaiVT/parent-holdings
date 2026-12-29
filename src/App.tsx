@@ -29,9 +29,13 @@ import {
   type Quote,
 } from "./lib/market";
 import { weekSession } from "./lib/chartMath";
+import { BASE_HOLDINGS } from "./data/holdings";
+
 import { barsMatchSession, expectedSessionDate } from "./lib/session";
 import { HomePage } from "./pages/HomePage";
 import { StockDetailPage } from "./pages/StockDetailPage";
+
+const BASE_SYMBOLS = new Set(BASE_HOLDINGS.map((h) => h.symbol));
 
 export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>(() => loadLocale());
@@ -86,12 +90,31 @@ export const App: React.FC = () => {
   const handleUpdatePosition = useCallback(
     (symbol: string, nextQty: number, nextAvg: number) => {
       setOverlay((prev) => {
+        // Keep the added/name markers so an added symbol stays known to the overlay.
+        const prevEntry = prev[symbol] || {};
         const next: PositionOverlayMap = {
           ...prev,
           [symbol]:
             nextQty <= 1e-8
-              ? { quantity: 0, averagePrice: 0, removed: true }
-              : { quantity: nextQty, averagePrice: nextAvg },
+              ? { ...prevEntry, quantity: 0, averagePrice: 0, removed: true }
+              : { ...prevEntry, quantity: nextQty, averagePrice: nextAvg, removed: false },
+        };
+        saveOverlay(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleAddStock = useCallback(
+    (symbol: string, quantity: number, averagePrice: number, name: string) => {
+      setOverlay((prev) => {
+        const isBase = BASE_SYMBOLS.has(symbol);
+        const next: PositionOverlayMap = {
+          ...prev,
+          [symbol]: isBase
+            ? { quantity, averagePrice, removed: false }
+            : { quantity, averagePrice, removed: false, added: true, name: name || symbol },
         };
         saveOverlay(next);
         return next;
@@ -301,6 +324,7 @@ export const App: React.FC = () => {
               isFallback={isFallback}
               focusTarget={focusTarget}
               onClearFocusTarget={() => setFocusTarget(null)}
+              onAddStock={handleAddStock}
             />
           }
         />

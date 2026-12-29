@@ -411,3 +411,65 @@ export function isUsMarketRegularHours(quotes?: Record<string, Quote>): boolean 
   const mins = hour * 60 + minute;
   return mins >= 9 * 60 + 30 && mins < 16 * 60;
 }
+
+export interface SymbolLookup {
+  symbol: string;
+  /** Company or fund name from the quote feed; empty when the feed does not give one. */
+  name: string;
+  exchange: string;
+  last: number;
+}
+
+export type LookupResult =
+  | { status: "found"; info: SymbolLookup }
+  | { status: "notfound" }
+  | { status: "error" };
+
+/**
+ * Looks up one ticker with the same CNBC quote feed the holdings use.
+ * "notfound" means the feed answered but has no such symbol; "error" means the feed could not be reached.
+ */
+export async function lookupSymbol(raw: string): Promise<LookupResult> {
+  const symbol = raw.trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9.\-]{0,9}$/.test(symbol)) return { status: "notfound" };
+  const url =
+    `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(
+      symbol
+    )}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json`;
+  try {
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    const rawList = json?.FormattedQuoteResult?.FormattedQuote;
+    const arr: Array<Record<string, unknown>> = Array.isArray(rawList) ? rawList : rawList ? [rawList] : [];
+    const q = arr.find((item) => String(item.symbol || "").toUpperCase() === symbol) || arr[0];
+    if (!q || Number(q.code) === 1) return { status: "notfound" };
+    const last = parseNum(q.last);
+    const prev = parseNum(q.previous_day_closing);
+    const price = Number.isFinite(last) && last > 0 ? last : prev;
+    if (!Number.isFinite(price) || price <= 0) return { status: "notfound" };
+    const name = String(q.name || q.altName || q.onAirName || "").trim();
+    return {
+      status: "found",
+      info: {
+        symbol,
+        name: name === symbol ? "" : name,
+        exchange: String(q.exchange || "").trim(),
+        last: price,
+      },
+    };
+  } catch {
+    // Live feed unreachable: a symbol in the saved snapshot can still be confirmed.
+    try {
+      const res = await fetch(`${import.meta.env.BASE_URL}fallback-quotes.json`, { cache: "no-cache" });
+      if (res.ok) {
+        const json = await res.json();
+        const q = (json?.quotes || {})[symbol] as Quote | undefined;
+        if (q && Number.isFinite(q.last) && q.last > 0) {
+          return { status: "found", info: { symbol, name: "", exchange: "", last: q.last } };
+        }
+      }
+    } catch {}
+    return { status: "error" };
+  }
+}

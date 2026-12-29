@@ -11,6 +11,10 @@ export interface PositionOverride {
   quantity: number;
   averagePrice: number;
   removed?: boolean;
+  /** Set for symbols the user added that are not part of BASE_HOLDINGS. */
+  added?: boolean;
+  /** Company name captured when the symbol was added. */
+  name?: string;
 }
 
 export type PositionOverlayMap = Record<string, PositionOverride>;
@@ -83,8 +87,24 @@ export function applyOverlay(overlay: PositionOverlayMap): BaseHolding[] {
       out.push(h);
     }
   }
+  const base = new Set(BASE_HOLDINGS.map((h) => h.symbol));
+  for (const [symbol, ov] of Object.entries(overlay)) {
+    if (base.has(symbol) || !ov || !ov.added) continue;
+    if (ov.removed || !(ov.quantity > 1e-8)) continue;
+    const name = (ov.name || "").trim() || symbol;
+    out.push({
+      symbol,
+      name,
+      plainEn: name,
+      plainZh: name,
+      sleeve: "companies",
+      quantity: ov.quantity,
+      averagePrice: ov.averagePrice,
+    });
+  }
   return out;
 }
+
 
 export function loadTheme(): ThemePref {
   try {

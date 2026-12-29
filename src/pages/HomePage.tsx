@@ -21,6 +21,7 @@ import { InteractiveChart } from "../components/InteractiveChart";
 import { Sparkline } from "../components/Sparkline";
 import { DisplaySheet } from "../components/DisplaySheet";
 import { ThemeSheet } from "../components/ThemeSheet";
+import { AddStockSheet } from "../components/AddStockSheet";
 
 interface Props {
   positions: BaseHolding[];
@@ -42,6 +43,7 @@ interface Props {
   isFallback: boolean;
   focusTarget?: "positions" | "search" | null;
   onClearFocusTarget?: () => void;
+  onAddStock?: (symbol: string, shares: number, avgCost: number, name: string) => void;
 }
 
 function formatCompactSignedDollar(n: number): string {
@@ -107,6 +109,7 @@ export const HomePage: React.FC<Props> = ({
   isFallback,
   focusTarget,
   onClearFocusTarget,
+  onAddStock,
 }) => {
   const navigate = useNavigate();
   const [query, setQuery] = useState(() => {
@@ -139,6 +142,7 @@ export const HomePage: React.FC<Props> = ({
   }, [focusTarget]);
   const [displayOpen, setDisplayOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
   const [scrubPoint, setScrubPoint] = useState<ChartPoint | null>(null);
 
   const positionsRef = useRef<HTMLElement | null>(null);
@@ -384,6 +388,18 @@ export const HomePage: React.FC<Props> = ({
         <div className="top-bar-v2">
           <span className="eyebrow-v2">{t.appTitle}</span>
           <div className="top-actions-v2">
+            <button
+              type="button"
+              className="icon-action-btn"
+              data-testid="add-stock-btn"
+              aria-label={t.addStockLabel}
+              onClick={() => setAddOpen(true)}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+            </button>
             <button
               type="button"
               className={`icon-action-btn${searchOpen || query ? " active" : ""}`}
@@ -666,6 +682,13 @@ export const HomePage: React.FC<Props> = ({
         metric={metric}
         onSelect={onMetricChange}
         onClose={() => setDisplayOpen(false)}
+      />
+      <AddStockSheet
+        open={addOpen}
+        locale={locale}
+        heldSymbols={new Set(positions.map((p) => p.symbol))}
+        onAdd={(symbol, shares, avgCost, name) => onAddStock?.(symbol, shares, avgCost, name)}
+        onClose={() => setAddOpen(false)}
       />
       <ThemeSheet
         open={themeOpen}

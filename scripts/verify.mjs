@@ -347,6 +347,8 @@ const holdings = [...fs.readFileSync(path.join(ROOT, "src/data/holdings.ts"), "u
   .map((m, i) => ({ symbol:m[1], quantity:Number(m[2]), price:Number(m[3]), index:i }));
 const EXPECTED = ["APP","ASTS","AVGO","BMNR","CRCL","CRDO","CRWV","DRAM","FIG","GEMI","GOOG","HD","HOOD","HROW","MAGS","NCLD","NVDA","ORCL","QQQ","RCL","SCHG","SMH","SOXX","SPY","TSLA","VOO","VST","WMT"];
 
+const KNOWN_QUOTES = new Set([...EXPECTED, "AAPL", "MSFT"]);
+const QUOTE_NAMES = { AAPL: ["Apple Inc.", "NASDAQ"], MSFT: ["Microsoft Corporation", "NASDAQ"] };
 let flat = false;
 let missing = new Set();
 const NOW = FIXED_NOW.getTime();
@@ -376,6 +378,8 @@ function mock(raw) {
     return {
       FormattedQuoteResult: {
         FormattedQuote: symbols.map(symbol => {
+          // Unknown tickers answer like the real feed does: code 1 and no price.
+          if (!KNOWN_QUOTES.has(symbol)) return { symbol, code: 1 };
           const p = prices(symbol);
           return {
             symbol,
@@ -386,6 +390,8 @@ function mock(raw) {
             last_time:"2026-12-23T12:00:00.000-05:00",
             last_timedate:"12/23/26 EST",
             curmktstatus:"REG_MKT",
+            code:0,
+            ...(QUOTE_NAMES[symbol] ? { name:QUOTE_NAMES[symbol][0], exchange:QUOTE_NAMES[symbol][1] } : {}),
           };
         }),
       },
@@ -652,6 +658,174 @@ async function tests() {
       missing = new Set();
     }
   });
+  // Add-stock feature (top-bar + button and bottom sheet).
+  const countLabel = async () => (await page.locator(".section-title-v2").innerText()).trim();
+  const totalValue = async () => Number((await page.locator('[data-testid="headline-equity"]').innerText()).replace(/[^0-9.-]/g, ""));
+  async function lookupTicker(sym) {
+    await page.locator('[data-testid="add-stock-search"]').fill(sym);
+  }
+  async function addTicker(sym, shares, cost) {
+    await page.locator('[data-testid="add-stock-btn"]').click();
+    await page.locator('[data-testid="add-stock-sheet"]').waitFor();
+    await lookupTicker(sym);
+    await page.locator('[data-testid="add-stock-match"]').waitFor();
+    await page.locator('[data-testid="add-stock-match"]').click();
+    await page.locator('[data-testid="add-stock-shares"]').fill(String(shares));
+    if (cost != null) await page.locator('[data-testid="add-stock-cost"]').fill(String(cost));
+    await page.locator('[data-testid="add-stock-preview"]').click();
+    await page.locator('[data-testid="add-stock-confirm"]').waitFor();
+    await page.locator('[data-testid="add-stock-confirm"]').click();
+    await page.locator('[data-testid="add-stock-sheet"]').waitFor({ state: "detached" });
+  }
+
+  await check("Add stock: + icon in top bar, left of search, opens the sheet", async () => {
+    await open({ lang: "zh" });
+    await readyHome();
+    const plus = page.locator('[data-testid="add-stock-btn"]');
+    assert(await plus.isVisible(), "+ icon missing");
+    const order = await page.evaluate(() => {
+      const ids = [...document.querySelectorAll(".top-actions-v2 [data-testid]")].map(e => e.getAttribute("data-testid"));
+      const a = document.querySelector('[data-testid="add-stock-btn"]').getBoundingClientRect();
+      const b = document.querySelector('[data-testid="search-toggle-btn"]').getBoundingClientRect();
+      return { ids, sameSize: Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1, left: a.right <= b.left + 1 };
+    });
+    assert.equal(order.ids[0], "add-stock-btn", "+ is not first: " + order.ids.join(","));
+    assert.equal(order.ids[1], "search-toggle-btn", "+ is not left of search: " + order.ids.join(","));
+    assert(order.sameSize && order.left, "+ icon size/position differs from search: " + JSON.stringify(order));
+    await plus.click();
+    const sheet = page.locator('[data-testid="add-stock-sheet"]');
+    await sheet.waitFor();
+    const title = await sheet.locator(".edit-sheet-title").innerText();
+    assert.equal(title.trim(), "新增股票");
+    const box = await sheet.boundingBox();
+    assert(box && box.y > 300 && Math.abs(box.y + box.height - 844) < 2, "Sheet is not a bottom sheet: " + JSON.stringify(box));
+    await lookupTicker("AAPL");
+    await page.locator('[data-testid="add-stock-match"]').waitFor();
+    const match = await page.locator('[data-testid="add-stock-match"]').innerText();
+    assert(match.includes("AAPL") && match.includes("Apple Inc.") && match.includes("当前价"), "Match row incomplete: " + match);
+    await layout();
+    await shot("add-stock-sheet-zh-light.png");
+    await page.locator('[data-testid="add-stock-cancel"]').click();
+    await sheet.waitFor({ state: "detached" });
+  });
+
+  await check("Add stock: unknown ticker and duplicate ticker are blocked", async () => {
+    await page.locator('[data-testid="add-stock-btn"]').click();
+    await lookupTicker("ZZZZQ");
+    await page.locator('[data-testid="add-stock-notfound"]').waitFor();
+    assert.equal((await page.locator('[data-testid="add-stock-notfound"]').innerText()).trim(), "找不到该股票");
+    assert.equal(await page.locator('[data-testid="add-stock-match"]').count(), 0);
+    await lookupTicker("NVDA");
+    await page.locator('[data-testid="add-stock-held"]').waitFor();
+    assert.equal((await page.locator('[data-testid="add-stock-held"]').innerText()).trim(), "已在持仓中");
+    assert.equal(await page.locator('[data-testid="add-stock-match"]').count(), 0);
+    await layout();
+    await page.locator('[data-testid="add-stock-cancel"]').click();
+    await page.locator('[data-testid="add-stock-sheet"]').waitFor({ state: "detached" });
+    assert.equal((await renderedRows()).length, 28);
+  });
+
+  let beforeTotal = 0;
+  await check("Add stock: new ticker appears, count +1, total updates", async () => {
+    beforeTotal = await totalValue();
+    assert.equal(await countLabel(), "持仓 · 28");
+    await page.locator('[data-testid="add-stock-btn"]').click();
+    await lookupTicker("AAPL");
+    await page.locator('[data-testid="add-stock-match"]').waitFor();
+    await page.locator('[data-testid="add-stock-match"]').click();
+    const prefill = await page.locator('[data-testid="add-stock-cost"]').inputValue();
+    assert(Math.abs(Number(prefill) - prices("AAPL").last) < 0.011, "Cost not prefilled with current price: " + prefill);
+    assert(await page.locator('[data-testid="add-stock-preview"]').isDisabled(), "Preview enabled with empty shares");
+    await page.locator('[data-testid="add-stock-shares"]').fill("10");
+    await page.locator('[data-testid="add-stock-cost"]').fill("120");
+    assert.equal((await page.locator('[data-testid="add-stock-total"]').innerText()).trim(), "$1,200.00");
+    assert((await page.locator('[data-testid="add-stock-sheet"]').innerText()).includes("仅保存在当前设备的浏览器中"), "Missing local-only footnote");
+    await page.locator('[data-testid="add-stock-preview"]').click();
+    await page.locator('[data-testid="add-stock-confirm"]').waitFor();
+    const review = await page.locator('[data-testid="add-stock-sheet"]').innerText();
+    for (const want of ["确认新增股票", "10 股", "$120.00", "$1,200.00", "当前市值", "返回", "确认添加"]) {
+      assert(review.includes(want), "Review missing " + want + ": " + review);
+    }
+    await layout();
+    await shot("add-stock-review-zh-light.png");
+    await page.locator('[data-testid="add-stock-confirm"]').click();
+    await page.locator('[data-testid="add-stock-sheet"]').waitFor({ state: "detached" });
+    await page.locator('[data-holding-row="AAPL"]').waitFor();
+    assert.equal(await countLabel(), "持仓 · 29");
+    assert.equal((await renderedRows()).length, 29);
+    const expected = beforeTotal + 10 * prices("AAPL").last;
+    await waitFor(async () => Math.abs((await totalValue()) - expected) <= 1);
+    await page.locator('[data-holding-row="AAPL"] svg').first().waitFor();
+    // The total chart redraws once the new symbol's bars arrive; capture it drawn, not blank.
+    await page.locator(".chart-block svg.chart-svg").waitFor();
+    await cleanText();
+    await layout();
+    // Scroll so the new AAPL row is in view together with the updated count and total.
+    await page.locator('[data-holding-row="AAPL"]').scrollIntoViewIfNeeded();
+    await settle(100);
+    assert(await page.locator('[data-holding-row="AAPL"]').isVisible(), "AAPL row not visible");
+    await shot("add-stock-added-zh-light.png");
+    return "Total " + beforeTotal.toFixed(2) + " -> " + (await totalValue()).toFixed(2);
+  });
+
+  await check("Add stock: added ticker persists after reload", async () => {
+    await page.reload({ waitUntil: "networkidle" });
+    await readyHome();
+    assert.equal(await page.locator('[data-holding-row="AAPL"]').count(), 1, "AAPL lost after reload");
+    assert.equal(await countLabel(), "持仓 · 29");
+  });
+
+  await check("Add stock: detail page and add/reduce sheet work for the added stock", async () => {
+    await page.locator('[data-holding-row="AAPL"]').click();
+    await page.waitForURL(/stock\/AAPL/);
+    await page.locator('[data-testid="stock-change"]').waitFor();
+    const text = await cleanText();
+    assert(!text.includes("未找到该持仓"), "Added stock detail not found");
+    assert(text.includes("Apple Inc."), "Added stock name missing on detail: " + text.slice(0, 200));
+    await layout();
+  });
+
+  await check("Add stock: reducing the added stock to 0 removes it", async () => {
+    const reduce = page.getByRole("button", { name: "减仓", exact: true });
+    await reduce.click();
+    await page.locator('[data-testid="edit-shares-input"]').fill("10");
+    await page.locator('[data-testid="edit-review-btn"]').click();
+    await page.locator('[data-testid="edit-confirm-btn"]').click();
+    await page.goto(origin + BASE, { waitUntil: "networkidle" });
+    await readyHome();
+    assert.equal(await page.locator('[data-holding-row="AAPL"]').count(), 0, "AAPL still listed after reducing to 0");
+    assert.equal(await countLabel(), "持仓 · 28");
+    await page.reload({ waitUntil: "networkidle" });
+    await readyHome();
+    assert.equal(await page.locator('[data-holding-row="AAPL"]').count(), 0, "Removed AAPL came back after reload");
+  });
+
+  for (const lang of ["zh", "en"]) {
+    for (const theme of ["light", "dark"]) {
+      await check("Add stock " + lang + " " + theme + ": sheet steps fit 390x844 without overflow", async () => {
+        await open({ lang, theme });
+        await readyHome();
+        await page.locator('[data-testid="add-stock-btn"]').click();
+        await lookupTicker("MSFT");
+        await page.locator('[data-testid="add-stock-match"]').waitFor();
+        const sheetText = await page.locator('[data-testid="add-stock-sheet"]').innerText();
+        assert.equal(/[\u4e00-\u9fff]/.test(sheetText), lang === "zh", "Sheet language mismatch: " + sheetText);
+        await layout();
+        if (lang === "en" && theme === "dark") await shot("add-stock-sheet-en-dark.png");
+        await page.locator('[data-testid="add-stock-match"]').click();
+        await page.locator('[data-testid="add-stock-shares"]').fill("3");
+        await layout();
+        await page.locator('[data-testid="add-stock-preview"]').click();
+        await page.locator('[data-testid="add-stock-confirm"]').waitFor();
+        await layout();
+        await page.locator('[data-testid="add-stock-confirm"]').click();
+        await page.locator('[data-holding-row="MSFT"]').waitFor();
+        assert.equal((await renderedRows()).length, 29);
+        await layout();
+        await cleanText();
+      });
+    }
+  }
 }
 
-await run(tests, ["zh-light.png","zh-dark.png","en-light.png","en-dark.png"]);
+await run(tests, ["zh-light.png","zh-dark.png","en-light.png","en-dark.png","add-stock-sheet-zh-light.png","add-stock-review-zh-light.png","add-stock-added-zh-light.png","add-stock-sheet-en-dark.png"]);
