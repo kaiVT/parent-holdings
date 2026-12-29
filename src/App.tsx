@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import type { Locale, MetricKey, RangeKey } from "./data/i18n";
 import {
   applyOverlay,
+  loadBenchmark,
   loadLimitFills,
   loadLimitOrders,
   loadLocale,
@@ -10,12 +11,14 @@ import {
   loadOverlay,
   loadTheme,
   resolveTheme,
+  saveBenchmark,
   saveLimitFills,
   saveLimitOrders,
   saveLocale,
   saveMetric,
   saveOverlay,
   saveTheme,
+  type BenchmarkPref,
   type LimitFill,
   type LimitOrder,
   type PositionOverlayMap,
@@ -27,6 +30,8 @@ import {
   fetchDailyCloses,
   fetchPortfolioBars,
   fetchQuotes,
+  fetchSymbolBars,
+  getFallbackSymbolBars,
   stripExtended,
   getFallbackPortfolioBars,
   peekFallbackPortfolioBars,
@@ -67,6 +72,8 @@ export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>(() => loadLocale());
   const [metric, setMetric] = useState<MetricKey>(() => loadMetric());
   const [theme, setTheme] = useState<ThemePref>(() => loadTheme());
+  const [benchmark, setBenchmark] = useState<BenchmarkPref>(() => loadBenchmark());
+  const [benchExtraBars, setBenchExtraBars] = useState<Record<string, PriceBar[]>>({});
   const [overlay, setOverlay] = useState<PositionOverlayMap>(() => loadOverlay());
   const [range, setRange] = useState<RangeKey>("1D");
   const [quotes, setQuotes] = useState<Record<string, Quote>>({});
@@ -508,6 +515,39 @@ export const App: React.FC = () => {
     neededKey === "1D" ? chart1D : barsByKey[neededKey] || fallbackByKey[neededKey] || null;
   const rangeLoading = !barsForRange;
 
+  const handleBenchmarkChange = useCallback((next: BenchmarkPref) => {
+    setBenchmark(next);
+    saveBenchmark(next);
+  }, []);
+
+  const benchCacheKey = benchmark === "none" ? "" : `${neededKey}:${benchmark}`;
+  const existingBenchBars =
+    benchmark === "none"
+      ? undefined
+      : barsForRange?.[benchmark] || fallbackByKey[neededKey]?.[benchmark] || benchExtraBars[benchCacheKey];
+
+  useEffect(() => {
+    if (benchmark === "none" || existingBenchBars) return;
+    let cancelled = false;
+    getFallbackSymbolBars(benchmark, neededKey).then((fb) => {
+      if (!cancelled && fb.length > 0) {
+        setBenchExtraBars((prev) => (prev[benchCacheKey] ? prev : { ...prev, [benchCacheKey]: fb }));
+      }
+    });
+    fetchSymbolBars(benchmark, neededKey)
+      .then((res) => {
+        if (!cancelled && res.bars.length > 0) {
+          setBenchExtraBars((prev) => ({ ...prev, [benchCacheKey]: res.bars }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [benchmark, neededKey, benchCacheKey, existingBenchBars]);
+
+  const benchmarkQuote = benchmark === "none" ? undefined : quotes[benchmark];
+
   return (
     <BrowserRouter basename="/parent-holdings">
       <LimitPricingContext.Provider value={priceAtPlacement}>
@@ -531,6 +571,10 @@ export const App: React.FC = () => {
               onMetricChange={handleMetricChange}
               theme={theme}
               onThemeChange={handleThemeChange}
+              benchmark={benchmark}
+              onBenchmarkChange={handleBenchmarkChange}
+              benchmarkBars={existingBenchBars}
+              benchmarkQuote={benchmarkQuote}
               updatedAt={updatedAt}
               isFallback={isFallback}
               focusTarget={focusTarget}

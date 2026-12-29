@@ -5,9 +5,11 @@ export const LOCALE_KEY = "parent-holdings.locale.v1";
 export const OVERLAY_KEY = "parent-holdings.overlay.v1";
 export const METRIC_KEY = "parent-holdings.metric.v1";
 export const THEME_KEY = "parent-holdings.theme.v1";
+export const BENCHMARK_KEY = "parent-holdings.benchmark.v1";
 export const LIMIT_ORDERS_KEY = "parent-holdings.limitOrders.v1";
 export const LIMIT_FILLS_KEY = "parent-holdings.limitFills.v1";
 export type ThemePref = "system" | "light" | "dark";
+export type BenchmarkPref = "none" | "SPY" | "QQQ";
 
 export interface PositionOverride {
   quantity: number;
@@ -204,4 +206,18 @@ export function resolveTheme(pref: ThemePref): "light" | "dark" {
     return "dark";
   }
   return "light";
+}
+
+export function loadBenchmark(): BenchmarkPref {
+  try {
+    const v = localStorage.getItem(BENCHMARK_KEY);
+    if (v === "none" || v === "SPY" || v === "QQQ") return v;
+  } catch {}
+  return "none";
+}
+
+export function saveBenchmark(pref: BenchmarkPref): void {
+  try {
+    localStorage.setItem(BENCHMARK_KEY, pref);
+  } catch {}
 }

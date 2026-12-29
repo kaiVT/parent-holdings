@@ -5,9 +5,11 @@ import {
   buildAxisTicks,
   formatEtTimestamp,
   formatMoney,
+  formatSignedPct,
   type ChartPoint,
   type ChartSeries,
 } from "../lib/chartMath";
+import type { BenchmarkOverlay } from "../lib/benchmark";
 
 interface Props {
   series: ChartSeries | null;
@@ -17,6 +19,7 @@ interface Props {
   compact?: boolean;
   showLiveDot?: boolean;
   animationKey?: string;
+  benchmark?: BenchmarkOverlay | null;
   onScrub: (point: ChartPoint | null) => void;
 }
 
@@ -34,6 +37,7 @@ export const InteractiveChart: React.FC<Props> = ({
   compact = false,
   showLiveDot = true,
   animationKey,
+  benchmark = null,
   onScrub,
 }) => {
   const vbH = compact ? 128 : VB_H;
@@ -183,8 +187,10 @@ export const InteractiveChart: React.FC<Props> = ({
 
   const pts = series.points;
   const values = pts.map((p) => p.value);
-  const minVal = Math.min(...values, series.baseline);
-  const maxVal = Math.max(...values, series.baseline);
+  const benchPts = benchmark && benchmark.points.length >= 2 ? benchmark.points : null;
+  const benchValues = benchPts ? benchPts.map((p) => p.value) : [];
+  const minVal = Math.min(...values, ...benchValues, series.baseline);
+  const maxVal = Math.max(...values, ...benchValues, series.baseline);
   const span = maxVal - minVal || Math.max(Math.abs(maxVal) * 0.01, 1);
 
   const toX = (xFrac: number) => Math.max(0, Math.min(VB_W, xFrac * VB_W));
@@ -197,6 +203,14 @@ export const InteractiveChart: React.FC<Props> = ({
     point: p,
   }));
   coordsRef.current = coords;
+
+  const benchCoords = benchPts
+    ? benchPts.map((p) => ({ x: toX(p.xFrac), y: toY(p.value), pct: p.pct }))
+    : null;
+  const benchPath = benchCoords
+    ? benchCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(2)},${c.y.toFixed(2)}`).join(" ")
+    : "";
+  const benchLast = benchCoords ? benchCoords[benchCoords.length - 1] : null;
 
   // One segment per trading session on 1W, a single segment everywhere else.
   const breaks = [0, ...(series.sessionStarts ?? []), coords.length];
@@ -275,7 +289,7 @@ export const InteractiveChart: React.FC<Props> = ({
         }}
       >
         <svg
-          key={`${animationKey ?? "portfolio"}-${range}`}
+          key={`${animationKey ?? "portfolio"}-${range}-${benchmark?.symbol ?? "none"}`}
           className="chart-svg chart-draw-in"
           viewBox={`0 0 ${VB_W} ${vbH}`}
           preserveAspectRatio="none"
@@ -299,6 +313,19 @@ export const InteractiveChart: React.FC<Props> = ({
           />
 
           <path d={areaPath} fill={`url(#grad-${gradId})`} />
+          {benchPath && (
+            <path
+              d={benchPath}
+              fill="none"
+              className="chart-benchmark-line"
+              data-testid="chart-benchmark-line"
+              strokeWidth="1.6"
+              strokeDasharray="4 3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
           {hasExt && (
             <line
               x1={dividerX.toFixed(2)}
@@ -346,6 +373,19 @@ export const InteractiveChart: React.FC<Props> = ({
           )}
         </svg>
 
+        {benchLast && benchmark && !activeCoord && (
+          <div
+            className="chart-benchmark-pill"
+            data-testid="chart-benchmark-pill"
+            style={{
+              right: `${Math.max(0, 100 - (benchLast.x / VB_W) * 100).toFixed(1)}%`,
+              top: `clamp(16px, ${((benchLast.y / vbH) * 100).toFixed(1)}%, calc(100% - 16px))`,
+            }}
+          >
+            {benchmark.symbol}
+          </div>
+        )}
+
         {dotCoord && (
           <div
             className={`chart-dot${showLiveDot && !activeCoord ? " is-live" : ""}`}
@@ -366,7 +406,7 @@ export const InteractiveChart: React.FC<Props> = ({
 
         {activeCoord && (
           <div
-            className="chart-bubble"
+            className={`chart-bubble${benchCoords && benchmark ? " has-bench" : ""}`}
             data-testid="chart-bubble"
             style={{
               left: `clamp(var(--bubble-half), ${((activeCoord.x / VB_W) * 100).toFixed(2)}%, calc(100% - var(--bubble-half)))`,
@@ -374,6 +414,11 @@ export const InteractiveChart: React.FC<Props> = ({
           >
             <span>{formatEtTimestamp(activeCoord.point.t, range, locale)}</span>
             <strong>{formatMoney(activeCoord.point.value)}</strong>
+            {benchCoords && benchmark && scrubIdx !== null && benchCoords[scrubIdx] && (
+              <em className="bubble-bench">
+                {benchmark.symbol} {formatSignedPct(benchCoords[scrubIdx].pct)}
+              </em>
+            )}
           </div>
         )}
       </div>
