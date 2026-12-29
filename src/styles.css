@@ -18,8 +18,8 @@
   --seg-bg: #f2f2f4;
   --seg-active: #ffffff;
   --donut-track: #e5e5ea;
-  --shimmer-base: #f0f0f3;
-  --shimmer-highlight: #ffffff;
+  --shimmer-base: #e6e6eb;
+  --shimmer-highlight: #fbfbfd;
 }
 
 [data-theme="dark"] {
@@ -738,6 +738,7 @@ input {
   align-items: flex-end;
   justify-content: center;
   z-index: 80;
+  animation: ph-backdrop-in 180ms ease-out;
 }
 
 .sheet-panel {
@@ -747,6 +748,7 @@ input {
   border-radius: 22px 22px 0 0;
   padding: 10px 20px calc(24px + env(safe-area-inset-bottom, 0px));
   box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.14);
+  animation: ph-sheet-up 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sheet-handle {
@@ -1736,3 +1738,193 @@ input {
   font-weight: 400;
   opacity: 0.75;
 }
+
+/* Motion system (#20) */
+@keyframes ph-chart-draw {
+  from {
+    clip-path: inset(-12% 100% -12% 0);
+    opacity: 0.35;
+  }
+  to {
+    clip-path: inset(-12% 0% -12% 0);
+    opacity: 1;
+  }
+}
+
+.chart-draw-in {
+  animation: ph-chart-draw 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes ph-live-pulse {
+  0% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0.65;
+  }
+  75%,
+  100% {
+    transform: translate(-50%, -50%) scale(2.8);
+    opacity: 0;
+  }
+}
+
+.chart-dot.is-live::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--dot-color, var(--up));
+  animation: ph-live-pulse 1.8s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+  pointer-events: none;
+}
+
+@keyframes ph-dot-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.updated-line-with-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.live-indicator-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--up);
+  flex-shrink: 0;
+  animation: ph-dot-blink 2s ease-in-out infinite;
+}
+
+@keyframes ph-tick-up {
+  0% {
+    background-color: rgba(0, 200, 5, 0.18);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes ph-tick-down {
+  0% {
+    background-color: rgba(234, 93, 43, 0.18);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.ph-tick-hero {
+  display: inline-block;
+  border-radius: 8px;
+  padding: 0 4px;
+  margin: 0 -4px;
+}
+
+.ph-tick {
+  display: inline-block;
+  border-radius: 6px;
+  padding: 0 4px;
+  margin: 0 -4px;
+}
+
+.ph-tick-up {
+  animation: ph-tick-up 650ms ease-out;
+}
+
+.ph-tick-down {
+  animation: ph-tick-down 650ms ease-out;
+}
+
+.range-bar-animated {
+  position: relative;
+}
+
+.range-bar-animated > button {
+  position: relative;
+  z-index: 1;
+}
+
+.range-bar-animated.has-pill .range-btn-v2.active span,
+.range-bar-animated.has-pill .range-btn.active span {
+  background: transparent;
+}
+
+.range-bar-animated .range-btn span {
+  padding: 8px 12px;
+}
+
+.range-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  will-change: transform, width;
+}
+
+.range-pill.is-ready {
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.range-pill-v2 {
+  border-radius: 7px;
+  background: var(--ink);
+}
+
+.range-pill-detail {
+  border-radius: 9px;
+  background: var(--down);
+}
+
+@keyframes ph-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ph-sheet-up {
+  from {
+    transform: translateY(28px);
+    opacity: 0.7;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chart-draw-in,
+  .chart-dot.is-live::after,
+  .live-indicator-dot,
+  .ph-tick-up,
+  .ph-tick-down,
+  .sheet-backdrop,
+  .sheet-panel {
+    animation: none !important;
+  }
+
+  .chart-dot.is-live::after {
+    display: none;
+  }
+
+  .range-pill.is-ready {
+    transition: none !important;
+  }
+}
+

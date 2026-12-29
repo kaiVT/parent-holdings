@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { BaseHolding } from "../data/holdings";
-import { COPY, RANGES, type Locale, type MetricKey, type RangeKey } from "../data/i18n";
+import { COPY, type Locale, type MetricKey, type RangeKey } from "../data/i18n";
 import {
   buildPortfolioSeriesRange,
   formatEtTimestamp,
@@ -15,9 +15,11 @@ import {
 import { isUsMarketRegularHours, type PriceBar, type Quote } from "../lib/market";
 import { buildPortfolioSeries1DExtended } from "../lib/chartMath";
 import { useExtendedView } from "../lib/extendedView";
+import { useValueFlash } from "../lib/useValueFlash";
 import { formatClockEt } from "../lib/session";
 import type { ThemePref } from "../lib/storage";
 import { InteractiveChart } from "../components/InteractiveChart";
+import { RangeTabs } from "../components/RangeTabs";
 import { Sparkline } from "../components/Sparkline";
 import { DisplaySheet } from "../components/DisplaySheet";
 import { ThemeSheet } from "../components/ThemeSheet";
@@ -328,6 +330,48 @@ export const HomePage: React.FC<Props> = ({
       .sort((a, b) => b.equity - a.equity);
   }, [enrichedHoldings, query]);
 
+  const heroFlash = useValueFlash(displayValue, !scrubPoint && (hasQuotes || Boolean(series)));
+  const prevRowPricesRef = useRef<Record<string, number>>({});
+  const rowFlashTimersRef = useRef<Record<string, number>>({});
+  const [rowFlashes, setRowFlashes] = useState<Record<string, "up" | "down">>({});
+
+  useEffect(() => {
+    const prev = prevRowPricesRef.current;
+    const changes: Array<[string, "up" | "down"]> = [];
+    for (const item of enrichedHoldings) {
+      const sym = item.holding.symbol;
+      const val = item.last;
+      if (!Number.isFinite(val) || val <= 0) continue;
+      if (prev[sym] !== undefined && Math.abs(val - prev[sym]) >= 1e-4) {
+        changes.push([sym, val > prev[sym] ? "up" : "down"]);
+      }
+      prev[sym] = val;
+    }
+    if (changes.length === 0) return;
+    setRowFlashes((cur) => {
+      const next = { ...cur };
+      for (const [sym, dir] of changes) next[sym] = dir;
+      return next;
+    });
+    for (const [sym] of changes) {
+      if (rowFlashTimersRef.current[sym]) window.clearTimeout(rowFlashTimersRef.current[sym]);
+      rowFlashTimersRef.current[sym] = window.setTimeout(() => {
+        setRowFlashes((cur) => {
+          if (!(sym in cur)) return cur;
+          const next = { ...cur };
+          delete next[sym];
+          return next;
+        });
+      }, 650);
+    }
+  }, [enrichedHoldings]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(rowFlashTimersRef.current).forEach((id) => window.clearTimeout(id));
+    };
+  }, []);
+
   const marketOpen = ms.phase === "regular" && isUsMarketRegularHours(quotes);
   const closeClock =
     ms.closeMin === 960 ? t.closeTime : `${formatClockEt(ms.closeMs, locale)}`;
@@ -341,11 +385,13 @@ export const HomePage: React.FC<Props> = ({
     : [t.atClose, closeClock];
 
   const renderRightColumns = (item: (typeof enrichedHoldings)[number]) => {
+    const rf = rowFlashes[item.holding.symbol];
+    const flashCls = rf ? ` ph-tick ph-tick-${rf}` : "";
     switch (metric) {
       case "lastPrice":
         return (
           <div className="holding-right">
-            <div className="holding-primary">{formatMoney(item.last)}</div>
+            <div className={`holding-primary${flashCls}`}>{formatMoney(item.last)}</div>
             <div className={`holding-secondary ${item.todayPct >= 0 ? "up" : "down"}`}>
               {formatSignedPct(item.todayPct)}
             </div>
@@ -354,14 +400,14 @@ export const HomePage: React.FC<Props> = ({
       case "equity":
         return (
           <div className="holding-right">
-            <div className="holding-primary">{formatMoney(item.equity)}</div>
+            <div className={`holding-primary${flashCls}`}>{formatMoney(item.equity)}</div>
             <div className="holding-secondary">{formatCompactSignedDollar(item.todayDollar)}</div>
           </div>
         );
       case "todayReturn":
         return (
           <div className="holding-right">
-            <div className={`holding-primary ${item.todayDollar >= 0 ? "up" : "down"}`}>
+            <div className={`holding-primary${flashCls} ${item.todayDollar >= 0 ? "up" : "down"}`}>
               {formatCompactSignedDollar(item.todayDollar)}
             </div>
             <div className="holding-secondary">{formatSignedPct(item.todayPct)}</div>
@@ -370,7 +416,7 @@ export const HomePage: React.FC<Props> = ({
       case "totalReturn":
         return (
           <div className="holding-right">
-            <div className={`holding-primary ${item.totalDollar >= 0 ? "up" : "down"}`}>
+            <div className={`holding-primary${flashCls} ${item.totalDollar >= 0 ? "up" : "down"}`}>
               {formatCompactSignedDollar(item.totalDollar)}
             </div>
             <div className="holding-secondary">{formatSignedPct(item.totalPct)}</div>
@@ -379,7 +425,7 @@ export const HomePage: React.FC<Props> = ({
       case "totalPercentChange":
         return (
           <div className="holding-right">
-            <div className={`holding-primary ${item.totalPct >= 0 ? "up" : "down"}`}>
+            <div className={`holding-primary${flashCls} ${item.totalPct >= 0 ? "up" : "down"}`}>
               {formatSignedPct(item.totalPct)}
             </div>
             <div className="holding-secondary">{formatCompactSignedDollar(item.totalDollar)}</div>
@@ -389,7 +435,7 @@ export const HomePage: React.FC<Props> = ({
       default:
         return (
           <div className="holding-right">
-            <div className={`holding-primary ${Math.abs(item.todayPct) < 1e-4 ? "flat" : item.todayPct > 0 ? "up" : "down"}`}>
+            <div className={`holding-primary${flashCls} ${Math.abs(item.todayPct) < 1e-4 ? "flat" : item.todayPct > 0 ? "up" : "down"}`}>
               {Math.abs(item.todayPct) < 1e-4 ? "0.00%" : formatSignedPct(item.todayPct)}
             </div>
             <div className="holding-secondary">{formatCompactSignedDollar(item.todayDollar)}</div>
@@ -502,7 +548,10 @@ export const HomePage: React.FC<Props> = ({
 
         <div className="hero-block-v2">
           <div className="hero-left-v2">
-            <div className="big-value-v2" data-testid="headline-equity">
+            <div
+              className={`big-value-v2 ph-tick-hero${heroFlash ? ` ph-tick-${heroFlash}` : ""}`}
+              data-testid="headline-equity"
+            >
               {hasQuotes || series ? formatMoney(displayValue) : "—"}
             </div>
             <div className="change-row-v2" data-testid="headline-change">
@@ -543,7 +592,10 @@ export const HomePage: React.FC<Props> = ({
             )}
           </div>
           <div className="updated-compact" data-testid="updated-time">
-            <div>{updatedLine1}</div>
+            <div className="updated-line-with-dot">
+              {marketOpen && <span className="live-indicator-dot" data-testid="live-indicator-dot" aria-hidden="true" />}
+              <span>{updatedLine1}</span>
+            </div>
             <div>{updatedLine2}</div>
           </div>
         </div>
@@ -580,21 +632,12 @@ export const HomePage: React.FC<Props> = ({
           onScrub={setScrubPoint}
         />
 
-        <div className="range-bar-v2" role="tablist" aria-label="Chart range">
-          {RANGES.map((r) => (
-            <button
-              key={r}
-              type="button"
-              role="tab"
-              aria-selected={r === range}
-              data-range-btn={r}
-              className={`range-btn-v2${r === range ? " active" : ""}`}
-              onClick={() => onRangeChange(r)}
-            >
-              <span>{r}</span>
-            </button>
-          ))}
-        </div>
+        <RangeTabs
+          range={range}
+          onChange={onRangeChange}
+          variant="home"
+          ariaLabel="Chart range"
+        />
       </section>
 
       {movers.gainer && movers.loser && movers.drag && (

@@ -16,6 +16,7 @@ interface Props {
   loading?: boolean;
   compact?: boolean;
   showLiveDot?: boolean;
+  animationKey?: string;
   onScrub: (point: ChartPoint | null) => void;
 }
 
@@ -32,6 +33,7 @@ export const InteractiveChart: React.FC<Props> = ({
   loading,
   compact = false,
   showLiveDot = true,
+  animationKey,
   onScrub,
 }) => {
   const vbH = compact ? 128 : VB_H;
@@ -273,7 +275,8 @@ export const InteractiveChart: React.FC<Props> = ({
         }}
       >
         <svg
-          className="chart-svg"
+          key={`${animationKey ?? "portfolio"}-${range}`}
+          className="chart-svg chart-draw-in"
           viewBox={`0 0 ${VB_W} ${vbH}`}
           preserveAspectRatio="none"
           aria-hidden="true"
@@ -345,11 +348,13 @@ export const InteractiveChart: React.FC<Props> = ({
 
         {dotCoord && (
           <div
-            className="chart-dot"
+            className={`chart-dot${showLiveDot && !activeCoord ? " is-live" : ""}`}
+            data-testid={showLiveDot && !activeCoord ? "chart-live-dot" : undefined}
             style={{
               left: `${(dotCoord.x / VB_W) * 100}%`,
               top: `${(dotCoord.y / vbH) * 100}%`,
               backgroundColor: hasExt && activeCoord && scrubIdx !== null && scrubIdx > extStart ? "var(--extended-line)" : strokeColor,
+              ["--dot-color" as string]: hasExt && activeCoord && scrubIdx !== null && scrubIdx > extStart ? "var(--extended-line)" : strokeColor,
               boxShadow: isFlat
                 ? "0 0 0 3px rgba(142, 142, 147, 0.18)"
                 : series.isUp
