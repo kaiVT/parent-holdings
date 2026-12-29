@@ -3,6 +3,7 @@ import type { BaseHolding } from "../data/holdings";
 import { COPY, type Locale } from "../data/i18n";
 import { formatMoney, formatShares } from "../lib/chartMath";
 import { blockFollowupTaps } from "../lib/confirmGuard";
+import { LimitFields, LimitNote, PriceModeToggle, limitValid, type PriceMode } from "./LimitControls";
 
 export type EditMode = "add" | "reduce";
 
@@ -14,6 +15,8 @@ interface Props {
   locale: Locale;
   onConfirm: (nextQty: number, nextAvg: number) => void;
   onClose: () => void;
+  /** Places a simulated limit buy (add mode only). */
+  onPlaceLimit?: (targetPrice: number, shares: number) => void;
 }
 
 export const EditPositionSheet: React.FC<Props> = ({
@@ -24,11 +27,16 @@ export const EditPositionSheet: React.FC<Props> = ({
   locale,
   onConfirm,
   onClose,
+  onPlaceLimit,
 }) => {
   const [sharesStr, setSharesStr] = useState("");
   const [priceStr, setPriceStr] = useState("");
   const [step, setStep] = useState<"input" | "review">("input");
   const [error, setError] = useState("");
+  const [priceMode, setPriceMode] = useState<PriceMode>("market");
+  const [targetStr, setTargetStr] = useState("");
+  const [limitSharesStr, setLimitSharesStr] = useState("");
+  const [limitTouched, setLimitTouched] = useState({ target: false, shares: false });
 
   useEffect(() => {
     if (open) {
@@ -36,6 +44,10 @@ export const EditPositionSheet: React.FC<Props> = ({
       setPriceStr(currentPrice > 0 ? currentPrice.toFixed(2) : "");
       setStep("input");
       setError("");
+      setPriceMode("market");
+      setTargetStr("");
+      setLimitSharesStr("");
+      setLimitTouched({ target: false, shares: false });
     }
   }, [open, mode, holding.symbol, currentPrice]);
 
@@ -96,9 +108,57 @@ export const EditPositionSheet: React.FC<Props> = ({
         <div className="sheet-handle" />
         <div className="edit-sheet-header">
           <h3 className="edit-sheet-title">{title}</h3>
+          {mode === "add" && onPlaceLimit && currentPrice > 0 && (
+            <span className="limit-current">{t.currentPriceValue(formatMoney(currentPrice))}</span>
+          )}
         </div>
 
-        {step === "input" ? (
+        {step === "input" && mode === "add" && onPlaceLimit && (
+          <PriceModeToggle mode={priceMode} locale={locale} onChange={setPriceMode} />
+        )}
+
+        {step === "input" && mode === "add" && priceMode === "limit" && onPlaceLimit ? (
+          <div className="edit-form limit-form">
+            <LimitFields
+              locale={locale}
+              targetStr={targetStr}
+              sharesStr={limitSharesStr}
+              onTarget={(v) => {
+                setTargetStr(v);
+                setLimitTouched((p) => ({ ...p, target: true }));
+              }}
+              onShares={(v) => {
+                setLimitSharesStr(v);
+                setLimitTouched((p) => ({ ...p, shares: true }));
+              }}
+              targetHint={limitTouched.target && !(targetStr.trim() !== "" && Number(targetStr) > 0)}
+              sharesHint={limitTouched.shares && !(limitSharesStr.trim() !== "" && Number(limitSharesStr) > 0)}
+              idPrefix="limit"
+            />
+            <div className="sheet-actions">
+              <button type="button" className="btn-secondary" onClick={onClose}>
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => {
+                  if (!limitValid(targetStr, limitSharesStr)) {
+                    setLimitTouched({ target: true, shares: true });
+                    return;
+                  }
+                  blockFollowupTaps();
+                  onPlaceLimit(Number(targetStr), Number(limitSharesStr));
+                  onClose();
+                }}
+                data-testid="limit-place-btn"
+              >
+                {t.limitConfirm}
+              </button>
+            </div>
+            <LimitNote locale={locale} />
+          </div>
+        ) : step === "input" ? (
           <div className="edit-form">
             <label className="field-label">
               <span>{t.shares}</span>

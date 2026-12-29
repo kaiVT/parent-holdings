@@ -3,6 +3,7 @@ import { COPY, type Locale } from "../data/i18n";
 import { formatMoney, formatShares } from "../lib/chartMath";
 import { lookupSymbol, type SymbolLookup } from "../lib/market";
 import { blockFollowupTaps } from "../lib/confirmGuard";
+import { LimitFields, LimitNote, PriceModeToggle, limitValid, type PriceMode } from "./LimitControls";
 
 interface Props {
   open: boolean;
@@ -10,6 +11,8 @@ interface Props {
   heldSymbols: Set<string>;
   onAdd: (symbol: string, shares: number, avgCost: number, name: string) => void;
   onClose: () => void;
+  /** Places a simulated limit buy for a ticker that is not held. */
+  onPlaceLimit?: (symbol: string, targetPrice: number, shares: number, name: string) => void;
 }
 
 type Step = "search" | "input" | "review";
@@ -21,7 +24,7 @@ type SearchState =
   | { kind: "notfound" }
   | { kind: "error" };
 
-export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAdd, onClose }) => {
+export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAdd, onClose, onPlaceLimit }) => {
   const [step, setStep] = useState<Step>("search");
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState<SearchState>({ kind: "idle" });
@@ -29,6 +32,10 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
   const [sharesStr, setSharesStr] = useState("");
   const [costStr, setCostStr] = useState("");
   const [touched, setTouched] = useState({ shares: false, cost: false });
+  const [priceMode, setPriceMode] = useState<PriceMode>("market");
+  const [targetStr, setTargetStr] = useState("");
+  const [limitSharesStr, setLimitSharesStr] = useState("");
+  const [limitTouched, setLimitTouched] = useState({ target: false, shares: false });
   const inputRef = useRef<HTMLInputElement | null>(null);
   const heldRef = useRef(heldSymbols);
   heldRef.current = heldSymbols;
@@ -42,6 +49,10 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
     setSharesStr("");
     setCostStr("");
     setTouched({ shares: false, cost: false });
+    setPriceMode("market");
+    setTargetStr("");
+    setLimitSharesStr("");
+    setLimitTouched({ target: false, shares: false });
     const id = window.setTimeout(() => inputRef.current?.focus(), 60);
     return () => window.clearTimeout(id);
   }, [open]);
@@ -204,6 +215,50 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
         {step === "input" && picked && (
           <div className="edit-form">
             {selected}
+            {onPlaceLimit && <PriceModeToggle mode={priceMode} locale={locale} onChange={setPriceMode} />}
+            {onPlaceLimit && priceMode === "limit" ? (
+              <>
+                <LimitFields
+                  locale={locale}
+                  targetStr={targetStr}
+                  sharesStr={limitSharesStr}
+                  onTarget={(v) => {
+                    setTargetStr(v);
+                    setLimitTouched((p) => ({ ...p, target: true }));
+                  }}
+                  onShares={(v) => {
+                    setLimitSharesStr(v);
+                    setLimitTouched((p) => ({ ...p, shares: true }));
+                  }}
+                  targetHint={limitTouched.target && !(targetStr.trim() !== "" && Number(targetStr) > 0)}
+                  sharesHint={limitTouched.shares && !(limitSharesStr.trim() !== "" && Number(limitSharesStr) > 0)}
+                  idPrefix="add-limit"
+                />
+                <div className="sheet-actions">
+                  <button type="button" className="btn-secondary" onClick={onClose}>
+                    {t.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => {
+                      if (!limitValid(targetStr, limitSharesStr)) {
+                        setLimitTouched({ target: true, shares: true });
+                        return;
+                      }
+                      blockFollowupTaps();
+                      onPlaceLimit(picked.symbol, Number(targetStr), Number(limitSharesStr), picked.name);
+                      onClose();
+                    }}
+                    data-testid="add-limit-place-btn"
+                  >
+                    {t.limitConfirm}
+                  </button>
+                </div>
+                <LimitNote locale={locale} />
+              </>
+            ) : (
+            <>
             <label className="field-label">
               <span>{t.shares}</span>
               <input
@@ -284,6 +339,8 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
               </div>
             </div>
             <p className="add-note">{t.savedLocally}</p>
+            </>
+            )}
           </div>
         )}
 

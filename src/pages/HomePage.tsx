@@ -22,6 +22,8 @@ import { Sparkline } from "../components/Sparkline";
 import { DisplaySheet } from "../components/DisplaySheet";
 import { ThemeSheet } from "../components/ThemeSheet";
 import { AddStockSheet } from "../components/AddStockSheet";
+import { LimitFillBanner, LimitOrdersSheet } from "../components/LimitControls";
+import type { LimitFill, LimitOrder } from "../lib/storage";
 
 interface Props {
   positions: BaseHolding[];
@@ -44,6 +46,11 @@ interface Props {
   focusTarget?: "positions" | "search" | null;
   onClearFocusTarget?: () => void;
   onAddStock?: (symbol: string, shares: number, avgCost: number, name: string) => void;
+  limitOrders?: LimitOrder[];
+  limitFills?: LimitFill[];
+  limitPrices?: Record<string, number>;
+  onPlaceLimit?: (symbol: string, targetPrice: number, shares: number, name?: string) => void;
+  onCancelLimit?: (id: string) => void;
 }
 
 function formatCompactSignedDollar(n: number): string {
@@ -110,6 +117,11 @@ export const HomePage: React.FC<Props> = ({
   focusTarget,
   onClearFocusTarget,
   onAddStock,
+  limitOrders = [],
+  limitFills = [],
+  limitPrices = {},
+  onPlaceLimit,
+  onCancelLimit,
 }) => {
   const navigate = useNavigate();
   const [query, setQuery] = useState(() => {
@@ -143,6 +155,7 @@ export const HomePage: React.FC<Props> = ({
   const [displayOpen, setDisplayOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const [ordersOpen, setOrdersOpen] = useState(false);
   const [scrubPoint, setScrubPoint] = useState<ChartPoint | null>(null);
 
   const positionsRef = useRef<HTMLElement | null>(null);
@@ -551,6 +564,8 @@ export const HomePage: React.FC<Props> = ({
         )}
       </header>
 
+      <LimitFillBanner fills={limitFills} locale={locale} />
+
       <section className="chart-section-v2">
         <InteractiveChart
           series={series}
@@ -630,9 +645,24 @@ export const HomePage: React.FC<Props> = ({
 
       <section className="positions-section-v2" ref={positionsRef}>
         <div className="section-head-v2">
-          <h2 className="section-title-v2">
-            {t.stocksAndEtfs} · {sortedHoldings.length}
-          </h2>
+          <div className="section-title-wrap-v2">
+            <h2 className="section-title-v2">
+              {t.stocksAndEtfs} · {sortedHoldings.length}
+            </h2>
+            {limitOrders.length > 0 && (
+              <button
+                type="button"
+                className="limit-pill"
+                onClick={() => setOrdersOpen(true)}
+                data-testid="limit-orders-pill"
+              >
+                {t.limitOrdersPill(limitOrders.length)}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m9 18 6-6-6-6" />
+                </svg>
+              </button>
+            )}
+          </div>
           <button
             type="button"
             className="sort-caption-btn"
@@ -688,7 +718,17 @@ export const HomePage: React.FC<Props> = ({
         locale={locale}
         heldSymbols={new Set(positions.map((p) => p.symbol))}
         onAdd={(symbol, shares, avgCost, name) => onAddStock?.(symbol, shares, avgCost, name)}
+        onPlaceLimit={onPlaceLimit ? (symbol, target, shares, name) => onPlaceLimit(symbol, target, shares, name) : undefined}
         onClose={() => setAddOpen(false)}
+      />
+      <LimitOrdersSheet
+        open={ordersOpen && limitOrders.length > 0}
+        locale={locale}
+        orders={limitOrders}
+        heldSymbols={new Set(positions.map((p) => p.symbol))}
+        prices={limitPrices}
+        onCancel={(id) => onCancelLimit?.(id)}
+        onClose={() => setOrdersOpen(false)}
       />
       <ThemeSheet
         open={themeOpen}

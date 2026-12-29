@@ -351,6 +351,9 @@ const KNOWN_QUOTES = new Set([...EXPECTED, "AAPL", "MSFT"]);
 const QUOTE_NAMES = { AAPL: ["Apple Inc.", "NASDAQ"], MSFT: ["Microsoft Corporation", "NASDAQ"] };
 let flat = false;
 let missing = new Set();
+// Limit-buy fixtures: per-symbol regular-session low for chart bars, optional quote failure.
+let limitLows = {};
+let quotesDown = false;
 const NOW = FIXED_NOW.getTime();
 
 function prices(symbol) {
@@ -373,6 +376,9 @@ function bar(t, close) {
 
 function mock(raw) {
   const url = new URL(raw);
+  if (url.hostname === "quote.cnbc.com" && url.pathname.includes("restQuote") && quotesDown) {
+    return null;
+  }
   if (url.hostname === "quote.cnbc.com" && url.pathname.includes("restQuote")) {
     const symbols = (url.searchParams.get("symbols") || "").split(/[|,]/).filter(Boolean);
     return {
@@ -381,6 +387,7 @@ function mock(raw) {
           // Unknown tickers answer like the real feed does: code 1 and no price.
           if (!KNOWN_QUOTES.has(symbol)) return { symbol, code: 1 };
           const p = prices(symbol);
+          const low = limitLows[symbol] ?? Math.min(p.last, p.previous);
           return {
             symbol,
             last:String(p.last),
@@ -390,6 +397,7 @@ function mock(raw) {
             last_time:"2026-12-23T12:00:00.000-05:00",
             last_timedate:"12/23/26 EST",
             curmktstatus:"REG_MKT",
+            low:String(low),
             code:0,
             ...(QUOTE_NAMES[symbol] ? { name:QUOTE_NAMES[symbol][0], exchange:QUOTE_NAMES[symbol][1] } : {}),
           };
@@ -410,13 +418,19 @@ function mock(raw) {
       for (let t = start, i = 0; t <= NOW; t += 5 * 60000, i++) {
         const f = (t - start) / (NOW - start);
         const wave = flat ? 0 : Math.sin(i / 3) * p.previous * 0.001 * (1 - f);
-        bars.push(bar(t, p.previous + (p.last - p.previous) * f + wave));
+        const b = bar(t, p.previous + (p.last - p.previous) * f + wave);
+        if (limitLows[symbol] != null) b.low = String(limitLows[symbol]);
+        bars.push(b);
       }
     } else {
       const count = kind === "5D" ? 5 : 30;
       for (let t = Date.parse("2026-12-22T14:30:00Z"); bars.length < count; t -= 86400000) {
         const day = new Date(t).getUTCDay();
-        if (day !== 0 && day !== 6) bars.unshift(bar(t, p.previous));
+        if (day !== 0 && day !== 6) {
+          const b = bar(t, p.previous);
+          if (limitLows[symbol] != null) b.low = String(limitLows[symbol]);
+          bars.unshift(b);
+        }
       }
     }
     return { barData:{ symbol, priceBars:bars } };
@@ -987,6 +1001,268 @@ async function tests() {
       await shot("add-stock-invalid-hint-" + lang + "-" + theme + ".png");
     }
   });
+  // Simulated limit buy (variant B + home orders pill).
+  {
+    const ORDERS = "parent-holdings.limitOrders.v1";
+    const OVERLAY = "parent-holdings.overlay.v1";
+    const placedEarlier = Date.parse("2026-12-23T15:00:00Z"); // 10:00 ET, before FIXED_NOW 12:00 ET
+    const order = (id, symbol, targetPrice, shares, placedAt = placedEarlier) => ({ id, symbol, targetPrice, shares, placedAt });
+    const openWith = async ({ lang = "zh", theme = "light", orders = [], route = "" } = {}) => {
+      const storage = { "parent-holdings.locale.v1": lang, "parent-holdings.theme.v1": theme };
+      if (orders.length) storage[ORDERS] = JSON.stringify(orders);
+      await openPage({ lang, theme, route, storage });
+    };
+    const stored = async (key) => JSON.parse((await page.evaluate((k) => localStorage.getItem(k), key)) || "null");
+    const pillText = async () => ((await tid("limit-orders-pill").count()) ? (await tid("limit-orders-pill").innerText()).trim() : "");
+    const noOverflow = async () => { await layout(); await cleanText(); };
+
+    await check("Limit buy: add sheet has Market/Limit toggle, default Market keeps existing fields", async () => {
+      limitLows = { NVDA: 999 };
+      await openWith();
+      await readyHome();
+      assert.equal(await tid("limit-orders-pill").count(), 0, "Pill shown with no orders");
+      await page.locator('[data-holding-row="NVDA"]').click();
+      await tid("add-pos-btn").click();
+      await tid("price-mode-toggle").waitFor();
+      assert.equal(await tid("price-mode-market").getAttribute("aria-selected"), "true", "Market is not the default");
+      assert.equal((await tid("price-mode-market").innerText()).trim(), "现价");
+      assert.equal((await tid("price-mode-limit").innerText()).trim(), "限价");
+      assert(await tid("edit-price-input").isVisible(), "Market mode lost the price field");
+      assert(await tid("edit-review-btn").isVisible(), "Market mode lost the review button");
+      assert.equal(await tid("limit-target").count(), 0, "Limit fields shown in market mode");
+      await tid("price-mode-limit").click();
+      assert(await tid("limit-target").isVisible(), "Target price missing in limit mode");
+      assert(await tid("limit-shares").isVisible(), "Shares missing in limit mode");
+      assert.equal((await tid("limit-place-btn").innerText()).trim(), "确认挂单");
+      const note = await page.locator(".limit-note").innerText();
+      assert(note.includes("价格 ≤ 目标价时自动记入持仓") && note.includes("仅保存在当前设备"), "Footnote mismatch: " + note);
+      await tid("limit-target").fill("0");
+      await tid("limit-shares").fill("");
+      await tid("limit-place-btn").click();
+      assert(await tid("limit-target-error").isVisible(), "No hint for target 0");
+      assert(await tid("limit-shares-error").isVisible(), "No hint for empty shares");
+      assert.equal(await stored(ORDERS), null, "Invalid order was stored");
+      await noOverflow();
+    });
+
+    await check("Limit buy: placing an order shows the home pill and the detail line; survives reload", async () => {
+      limitLows = { NVDA: 999 };
+      await openWith();
+      await readyHome();
+      await page.locator('[data-holding-row="NVDA"]').click();
+      await tid("add-pos-btn").click();
+      await tid("price-mode-limit").click();
+      await tid("limit-target").fill("100");
+      await tid("limit-shares").fill("10");
+      assert.equal((await tid("limit-est").innerText()).trim(), "$1,000.00");
+      await settle();
+      await shot("limit-toggle-zh-light.png");
+      await tid("limit-place-btn").click();
+      await tid("limit-pending-line").waitFor();
+      const line = (await tid("limit-pending-line").innerText()).replace(/\s+/g, " ");
+      assert(line.includes("挂单 · ≤ $100.00 · 10 股") && line.includes("取消挂单"), "Detail line mismatch: " + line);
+      await noOverflow();
+      await shot("limit-detail-line-zh-light.png");
+      await page.waitForTimeout(700);
+      await page.locator('[data-testid="back-btn"]').click();
+      await readyHome();
+      assert.equal(await pillText(), "挂单 · 1");
+      await page.reload({ waitUntil: "networkidle" });
+      await readyHome();
+      assert.equal(await pillText(), "挂单 · 1", "Order lost after reload");
+      assert.equal((await stored(ORDERS)).length, 1);
+      await tid("limit-orders-pill").click();
+      await tid("limit-orders-sheet").waitFor();
+      const row = (await tid("limit-order-row").innerText()).replace(/\s+/g, " ");
+      assert(row.includes("NVDA") && row.includes("≤ $100.00 · 10 股") && row.includes("当前价"), "Order row mismatch: " + row);
+      await noOverflow();
+      await shot("limit-orders-sheet-zh-light.png");
+    });
+
+    await check("Limit buy: cancel from the orders sheet and from the detail line removes the order", async () => {
+      limitLows = { NVDA: 999, QQQ: 999 };
+      await openWith({ orders: [order("a", "NVDA", 100, 10), order("b", "QQQ", 100, 2)] });
+      await readyHome();
+      await waitFor(async () => (await pillText()) === "挂单 · 2");
+      await tid("limit-orders-pill").click();
+      await tid("limit-orders-sheet").waitFor();
+      await page.locator('[data-testid="limit-order-row"][data-symbol="QQQ"] [data-testid="limit-order-cancel"]').click();
+      await waitFor(async () => (await tid("limit-order-row").count()) === 1);
+      assert.equal(await pillText(), "挂单 · 1");
+      await tid("limit-orders-close").click();
+      await page.locator('[data-holding-row="NVDA"]').click();
+      await tid("limit-pending-cancel").click();
+      await tid("limit-pending-line").waitFor({ state: "detached" });
+      await page.locator('[data-testid="back-btn"]').click();
+      await readyHome();
+      assert.equal(await tid("limit-orders-pill").count(), 0, "Pill still shown after cancelling all orders");
+      assert.equal((await stored(ORDERS)).length, 0);
+    });
+
+    await check("Limit buy: low above target does not fill", async () => {
+      limitLows = { NVDA: 150 };
+      await openWith({ orders: [order("a", "NVDA", 100, 10)] });
+      await readyHome();
+      await page.waitForTimeout(1500);
+      assert.equal(await pillText(), "挂单 · 1", "Order filled although the low stayed above target");
+      assert.equal(await tid("limit-fill-banner").count(), 0);
+      assert.equal(await stored(OVERLAY), null);
+    });
+
+    await check("Limit buy: low at or below target fills at target with correct qty/avg; toast once; pill decrements", async () => {
+      limitLows = { NVDA: 99.5, QQQ: 999 };
+      await openWith({ orders: [order("a", "NVDA", 100, 10), order("b", "QQQ", 100, 2)] });
+      await readyHome();
+      await tid("limit-fill-banner").waitFor();
+      const banner = (await tid("limit-fill-banner").innerText()).replace(/\s+/g, " ");
+      const expectAvg = (30 * 172.08 + 10 * 100) / 40;
+      const avgText = "$" + expectAvg.toFixed(2);
+      assert(banner.includes("NVDA 限价单已成交：10 股 @ $100.00"), "Fill toast mismatch: " + banner);
+      assert(banner.includes("当前持仓 40 股 · 平均成本 " + avgText), "Holding line mismatch: " + banner + " expected " + avgText);
+      await waitFor(async () => (await pillText()) === "挂单 · 1");
+      const ov = await stored(OVERLAY);
+      assert.equal(ov.NVDA.quantity, 40);
+      assert(Math.abs(ov.NVDA.averagePrice - expectAvg) < 1e-9, "Average cost wrong: " + ov.NVDA.averagePrice);
+      assert.equal((await stored(ORDERS)).map((o) => o.symbol).join(","), "QQQ");
+      await noOverflow();
+      await shot("limit-filled-toast-zh-light.png");
+      // Reload would re-apply the seeded orders from the init script, so reopen with the stored state instead.
+      const snap = await page.evaluate(() => ({ ...localStorage }));
+      await openPage({ lang: "zh", theme: "light", storage: snap });
+      await readyHome();
+      await page.waitForTimeout(1200);
+      assert.equal(await tid("limit-fill-banner").count(), 0, "Fill toast repeated after reload");
+      assert.equal(await pillText(), "挂单 · 1");
+      assert.equal((await stored(OVERLAY)).NVDA.quantity, 40, "Fill applied twice");
+      await page.locator('[data-holding-row="NVDA"]').click();
+      await tid("pos-shares").waitFor();
+      assert((await tid("pos-shares").innerText()).includes("40"), "Detail shares not updated");
+      assert.equal((await tid("pos-avg-cost").innerText()).trim(), avgText);
+    });
+
+    await check("Limit buy: unheld ticker order from + sheet fills into a new holding (count +1)", async () => {
+      limitLows = { NVDA: 999, AAPL: 999 };
+      await openWith();
+      await readyHome();
+      await tid("add-stock-btn").click();
+      await lookupTicker("AAPL");
+      await tid("add-stock-match").click();
+      await tid("price-mode-toggle").waitFor();
+      assert.equal(await tid("price-mode-market").getAttribute("aria-selected"), "true");
+      assert(await tid("add-stock-cost").isVisible(), "Market mode changed on add-stock sheet");
+      await tid("price-mode-limit").click();
+      await tid("add-limit-target").fill("90");
+      await tid("add-limit-shares").fill("3");
+      await tid("add-limit-place-btn").click();
+      await tid("add-stock-sheet").waitFor({ state: "detached" });
+      await waitFor(async () => (await pillText()) === "挂单 · 1");
+      assert.equal((await renderedRows()).length, 28, "Unfilled order changed holdings");
+      await page.waitForTimeout(700);
+      await tid("limit-orders-pill").click();
+      await page.waitForTimeout(500);
+      const row = (await tid("limit-order-row").innerText()).replace(/\s+/g, " ");
+      assert(row.includes("AAPL") && row.includes("尚未持有"), "Unheld tag missing: " + row);
+      await tid("limit-orders-close").click();
+      limitLows = { NVDA: 999, AAPL: 89 };
+      await page.reload({ waitUntil: "networkidle" });
+      await readyHome();
+      await tid("limit-fill-banner").waitFor();
+      const banner = (await tid("limit-fill-banner").innerText()).replace(/\s+/g, " ");
+      assert(banner.includes("AAPL 限价单已成交：3 股 @ $90.00") && banner.includes("当前持仓 3 股 · 平均成本 $90.00"), "New holding toast mismatch: " + banner);
+      assert.equal((await renderedRows()).length, 29);
+      assert((await countLabel()).includes("29"));
+      assert.equal(await tid("limit-orders-pill").count(), 0);
+      const ov = await stored(OVERLAY);
+      assert.equal(ov.AAPL.quantity, 3);
+      assert.equal(ov.AAPL.averagePrice, 90);
+      assert.equal(ov.AAPL.added, true);
+    });
+
+    await check("Limit buy: missing quote data never fills", async () => {
+      limitLows = {};
+      quotesDown = true;
+      try {
+        await openWith({ orders: [order("a", "NVDA", 100000, 10)] });
+        await page.waitForTimeout(2500);
+        assert.equal((await stored(ORDERS)).length, 1, "Order filled while quotes were unavailable");
+        assert.equal(await stored(OVERLAY), null, "Holding changed while quotes were unavailable");
+      } finally {
+        quotesDown = false;
+      }
+    });
+
+    await check("Limit buy: zh dark and en light sheets fit 390x844 without overflow", async () => {
+      limitLows = { NVDA: 999, AAPL: 999 };
+      for (const [lang, theme] of [["zh", "dark"], ["en", "light"]]) {
+        await openWith({ lang, theme, orders: [order("a", "NVDA", 100, 10), { ...order("b", "AAPL", 90, 3), name: "Apple Inc." }] });
+        await readyHome();
+        assert(await tid("limit-orders-pill").isVisible(), lang + " " + theme + ": pill missing");
+        await tid("limit-orders-pill").click();
+        await tid("limit-orders-sheet").waitFor();
+        assert.equal(await tid("limit-order-row").count(), 2);
+        await noOverflow();
+        await tid("limit-orders-close").click();
+        await page.waitForTimeout(700);
+        await page.goto(origin + BASE + "stock/NVDA", { waitUntil: "networkidle" });
+        await tid("limit-pending-line").waitFor();
+        await noOverflow();
+        await tid("add-pos-btn").click();
+        await tid("price-mode-limit").click();
+        await tid("limit-target").fill("0");
+        await tid("limit-place-btn").click();
+        assert(await tid("limit-target-error").isVisible(), "No hint for target 0");
+        await noOverflow();
+      }
+      limitLows = {};
+    });
+
+    await check("Limit buy: double-tap Place order stores one order and stays on the detail page", async () => {
+      limitLows = { NVDA: 999 };
+      await openWith();
+      await readyHome();
+      await page.locator('[data-holding-row="NVDA"]').click();
+      await tid("add-pos-btn").click();
+      await tid("price-mode-limit").click();
+      await tid("limit-target").fill("100");
+      await tid("limit-shares").fill("10");
+      await settle();
+      const box = await tid("limit-place-btn").boundingBox();
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await page.waitForTimeout(150);
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await page.waitForTimeout(800);
+      assert.equal((await stored(ORDERS)).length, 1, "Double tap stored more than one order");
+      assert(page.url().includes("/stock/NVDA"), "Double tap left the detail page: " + page.url());
+      assert.equal(await tid("limit-pending-line").count(), 1);
+      limitLows = {};
+    });
+
+    await check("Limit buy: English dark toggle, sheets and pill fit 390x844", async () => {
+      limitLows = { NVDA: 999, AAPL: 999 };
+      await openWith({ lang: "en", theme: "dark", orders: [order("a", "NVDA", 100, 10), { ...order("b", "AAPL", 90, 3), name: "Apple Inc." }] });
+      await readyHome();
+      assert.equal(await pillText(), "Orders · 2");
+      await tid("limit-orders-pill").click();
+      await tid("limit-orders-sheet").waitFor();
+      const sheet = (await tid("limit-orders-sheet").innerText()).replace(/\s+/g, " ");
+      assert(sheet.includes("Not held") && sheet.includes("Cancel order") && sheet.includes("Close"), "English orders sheet mismatch: " + sheet);
+      await noOverflow();
+      await tid("limit-orders-close").click();
+      await page.goto(origin + BASE + "stock/NVDA", { waitUntil: "networkidle" });
+      await tid("add-pos-btn").click();
+      await tid("price-mode-limit").click();
+      assert.equal((await tid("price-mode-market").innerText()).trim(), "Market");
+      assert.equal((await tid("limit-place-btn").innerText()).trim(), "Place order");
+      await tid("limit-target").fill("100");
+      await tid("limit-shares").fill("10");
+      await settle();
+      await noOverflow();
+      await shot("limit-toggle-en-dark.png");
+      limitLows = {};
+    });
+  }
+
 }
 
-await run(tests, ["zh-light.png","zh-dark.png","en-light.png","en-dark.png","add-stock-sheet-zh-light.png","add-stock-review-zh-light.png","add-stock-added-zh-light.png","add-stock-sheet-en-dark.png","add-stock-invalid-hint-zh-light.png","add-stock-invalid-hint-en-dark.png"]);
+
+await run(tests, ["zh-light.png","zh-dark.png","en-light.png","en-dark.png","add-stock-sheet-zh-light.png","add-stock-review-zh-light.png","add-stock-added-zh-light.png","add-stock-sheet-en-dark.png","add-stock-invalid-hint-zh-light.png","add-stock-invalid-hint-en-dark.png","limit-toggle-zh-light.png","limit-orders-sheet-zh-light.png","limit-detail-line-zh-light.png","limit-filled-toast-zh-light.png","limit-toggle-en-dark.png"]);
