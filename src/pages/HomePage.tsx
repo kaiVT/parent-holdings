@@ -16,10 +16,12 @@ import { isUsMarketRegularHours, type PriceBar, type Quote } from "../lib/market
 import { buildPortfolioSeries1DExtended } from "../lib/chartMath";
 import { useExtendedView } from "../lib/extendedView";
 import { useValueFlash } from "../lib/useValueFlash";
+import { buildBenchmarkOverlay, type BenchmarkPref } from "../lib/benchmark";
 import { formatClockEt } from "../lib/session";
 import type { ThemePref } from "../lib/storage";
 import { InteractiveChart } from "../components/InteractiveChart";
 import { RangeTabs } from "../components/RangeTabs";
+import { ConcentrationCard } from "../components/ConcentrationCard";
 import { Sparkline } from "../components/Sparkline";
 import { DisplaySheet } from "../components/DisplaySheet";
 import { ThemeSheet } from "../components/ThemeSheet";
@@ -43,6 +45,10 @@ interface Props {
   onMetricChange: (m: MetricKey) => void;
   theme: ThemePref;
   onThemeChange: (theme: ThemePref) => void;
+  benchmark?: BenchmarkPref;
+  onBenchmarkChange?: (b: BenchmarkPref) => void;
+  benchmarkBars?: PriceBar[];
+  benchmarkQuote?: Quote;
   updatedAt: number;
   isFallback: boolean;
   focusTarget?: "positions" | "search" | null;
@@ -114,6 +120,10 @@ export const HomePage: React.FC<Props> = ({
   onMetricChange,
   theme,
   onThemeChange,
+  benchmark = "none",
+  onBenchmarkChange,
+  benchmarkBars,
+  benchmarkQuote,
   updatedAt,
   isFallback,
   focusTarget,
@@ -212,6 +222,18 @@ export const HomePage: React.FC<Props> = ({
     if (range === "1D" && ms.closeMin !== 960) return { ...base, closeMin: ms.closeMin };
     return base;
   }, [range, positions, quotes, barsForRange, dailyCloses, ext, ms]);
+
+  const benchmarkOverlay = useMemo(() => {
+    if (benchmark === "none" || !series) return null;
+    return buildBenchmarkOverlay(
+      series,
+      benchmark,
+      range,
+      benchmarkBars,
+      benchmarkQuote ?? quotes[benchmark],
+      dailyCloses?.[benchmark]
+    );
+  }, [benchmark, series, range, benchmarkBars, benchmarkQuote, quotes, dailyCloses]);
 
   const liveTotal = ext.showExtended ? ext.latestTotal : ext.closeTotal;
   const hasQuotes = Object.keys(quotes).length > 0;
@@ -590,6 +612,22 @@ export const HomePage: React.FC<Props> = ({
                 <span className="change-period-v2">{ext.extIsPre ? t.preMarket : t.afterHours}</span>
               </div>
             )}
+            {benchmarkOverlay && !scrubPoint && (
+              <div className="benchmark-summary-line" data-testid="benchmark-summary">
+                <span className="benchmark-swatch" aria-hidden="true" />
+                <span>
+                  {benchmarkOverlay.symbol} {formatSignedPct(benchmarkOverlay.finalPct)}
+                </span>
+                <span className="benchmark-sep">·</span>
+                <span className={Math.abs(benchmarkOverlay.deltaPct) < 0.01 ? "flat" : benchmarkOverlay.deltaPct > 0 ? "up" : "down"}>
+                  {Math.abs(benchmarkOverlay.deltaPct) < 0.01
+                    ? t.benchmarkTied
+                    : benchmarkOverlay.deltaPct > 0
+                    ? t.benchmarkBeating(formatSignedPct(benchmarkOverlay.deltaPct))
+                    : t.benchmarkLagging(formatSignedPct(benchmarkOverlay.deltaPct))}
+                </span>
+              </div>
+            )}
           </div>
           <div className="updated-compact" data-testid="updated-time">
             <div className="updated-line-with-dot">
@@ -629,8 +667,26 @@ export const HomePage: React.FC<Props> = ({
           loading={rangeLoading}
           compact
           showLiveDot={marketOpen && ms.phase === "regular"}
+          benchmark={benchmarkOverlay}
           onScrub={setScrubPoint}
         />
+
+        {onBenchmarkChange && (
+          <div className="benchmark-bar" role="group" aria-label="Benchmark comparison" data-testid="benchmark-bar">
+            {(["none", "SPY", "QQQ"] as BenchmarkPref[]).map((opt) => (
+              <button
+                key={opt}
+                type="button"
+                data-benchmark-btn={opt}
+                aria-pressed={benchmark === opt}
+                className={`benchmark-pill${benchmark === opt ? " active" : ""}`}
+                onClick={() => onBenchmarkChange(opt)}
+              >
+                {opt === "none" ? t.benchmarkNone : opt}
+              </button>
+            ))}
+          </div>
+        )}
 
         <RangeTabs
           range={range}
@@ -688,6 +744,8 @@ export const HomePage: React.FC<Props> = ({
           </button>
         </section>
       )}
+
+      <ConcentrationCard holdings={enrichedHoldings} locale={locale} />
 
       <section className="positions-section-v2" ref={positionsRef}>
         <div className="section-head-v2">
