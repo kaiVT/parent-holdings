@@ -16,6 +16,10 @@ export const Sparkline: React.FC<Props> = ({ quote, bars }) => {
     .map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
     .join(" ");
 
+  if (noData) {
+    return <div className="spark-skeleton" data-testid="spark-skeleton" aria-hidden="true" />;
+  }
+
   return (
     <svg className="spark-svg" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true">
       <line
@@ -27,7 +31,6 @@ export const Sparkline: React.FC<Props> = ({ quote, bars }) => {
         strokeDasharray="1.5 2.5"
         strokeWidth="1"
       />
-      {!noData && (
       <path
         d={path}
         fill="none"
@@ -37,7 +40,6 @@ export const Sparkline: React.FC<Props> = ({ quote, bars }) => {
         strokeLinejoin="round"
         vectorEffect="non-scaling-stroke"
       />
-      )}
     </svg>
   );
 };

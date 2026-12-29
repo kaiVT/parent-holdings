@@ -166,7 +166,7 @@ export const InteractiveChart: React.FC<Props> = ({
     coordsRef.current = [];
     return (
       <div className="chart-block">
-        <div className={`chart-wrap chart-skeleton${compact ? " compact" : ""}`} aria-busy={loading ? "true" : "false"} />
+        <div className={`chart-wrap chart-skeleton${compact ? " compact" : ""}`} data-testid="chart-skeleton" aria-busy={loading ? "true" : "false"} />
         {range === "1D" && (
           <div className="chart-axis">
             <span>{t.axisOpen}</span>
