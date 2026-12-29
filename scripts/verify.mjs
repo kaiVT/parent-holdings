@@ -184,7 +184,7 @@ async function cachedFont(url, userAgent) {
 
 let origin;
 let chromium;
-async function openPage({ theme = "light", lang = "zh", storage = {}, route = "", hold = null, controlTime = false } = {}) {
+async function openPage({ theme = "light", lang = "zh", storage = {}, route = "", hold = null, controlTime = false, reducedMotion = "reduce" } = {}) {
   if (context) await context.close();
   context = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -194,7 +194,7 @@ async function openPage({ theme = "light", lang = "zh", storage = {}, route = ""
     locale: lang === "zh" ? "zh-CN" : "en-US",
     timezoneId: "America/New_York",
     colorScheme: theme === "dark" ? "dark" : "light",
-    reducedMotion: "reduce",
+    reducedMotion,
     serviceWorkers: "block",
   });
   await context.addInitScript((values) => {
@@ -691,6 +691,151 @@ async function tests() {
       missing = new Set();
     }
   });
+  // Loading shimmer: active only while chart data is loading.
+  const shimmerColors = {};
+  for (const [lang, theme] of [["zh","light"],["en","dark"],["zh","dark"],["en","light"]]) {
+    await check(lang + " " + theme + ": shimmer while loading, reduced motion, stable loaded layout", async () => {
+      const g = gate(url => new URL(url).hostname === "ts-api.cnbc.com");
+      try {
+        await openPage({
+          lang, theme, hold:g.hold, reducedMotion:"no-preference",
+          storage:{"parent-holdings.locale.v1":lang, "parent-holdings.theme.v1":theme},
+        });
+        await waitFor(() => g.count() > 0);
+        await page.locator('[data-testid="chart-skeleton"]').waitFor();
+        await page.waitForFunction(() => document.querySelectorAll('[data-testid="spark-skeleton"]').length === 28);
+        await page.waitForFunction(() => [...document.querySelectorAll("[data-holding-row] .holding-meta-v2")].every(el => /\d/.test(el.textContent || "")));
+        await settle(500);
+
+        const inspect = () => page.evaluate(() => {
+          const rect = selector => {
+            const el = document.querySelector(selector);
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return [r.left + scrollX, r.top + scrollY, r.width, r.height].map(n => Math.round(n * 10) / 10);
+          };
+          const skeletons = [...document.querySelectorAll(".chart-skeleton, .spark-skeleton")].map(el => {
+            const cs = getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            const p = el.parentElement.getBoundingClientRect();
+            return {
+              kind:el.classList.contains("chart-skeleton") ? "chart" : "spark",
+              name:cs.animationName,
+              iterations:cs.animationIterationCount,
+              image:cs.backgroundImage,
+              background:cs.backgroundColor,
+              running:el.getAnimations().some(a => a.playState === "running"),
+              contained:r.width > 0 && r.height > 0 && r.left >= p.left - 1 && r.right <= p.right + 1 && r.top >= p.top - 1 && r.bottom <= p.bottom + 1,
+            };
+          });
+          const boxes = {};
+          for (const selector of [".chart-block", ".chart-wrap"]) boxes[selector] = rect(selector);
+          for (const row of document.querySelectorAll("[data-holding-row]")) {
+            const sym = row.getAttribute("data-holding-row");
+            for (const [key, el] of Object.entries({ row, spark:row.querySelector(".holding-spark-v2") })) {
+              const r = el.getBoundingClientRect();
+              boxes[sym + " " + key] = [r.left + scrollX, r.top + scrollY, r.width, r.height].map(n => Math.round(n * 10) / 10);
+            }
+          }
+          const running = document.getAnimations().filter(a => a.animationName === "ph-shimmer" && a.playState !== "finished").length;
+          return { theme:document.documentElement.getAttribute("data-theme"), skeletons, boxes, running };
+        });
+
+        const during = await inspect();
+        assert.equal(during.theme, theme);
+        assert.equal(during.skeletons.filter(x => x.kind === "chart").length, 1);
+        assert.equal(during.skeletons.filter(x => x.kind === "spark").length, 28);
+        for (const x of during.skeletons) {
+          assert.equal(x.name, "ph-shimmer", x.kind + " does not shimmer");
+          assert(x.running, x.kind + " shimmer is not running");
+          assert(x.image.includes("linear-gradient"), x.kind + " has no shimmer gradient");
+          assert(x.contained, x.kind + " skeleton overflows its container");
+        }
+        assert.equal(new Set(during.skeletons.map(x => x.image)).size, 1, "Chart and sparklines use different shimmer colors");
+        const light = during.skeletons[0].image;
+        shimmerColors[theme] = light;
+        if (shimmerColors.light && shimmerColors.dark) assert.notEqual(shimmerColors.light, shimmerColors.dark, "Shimmer is not theme-aware");
+        await layout();
+
+        const screenshot = lang === "zh" && theme === "light" ? "shimmer-loading-zh-light.png"
+          : lang === "en" && theme === "dark" ? "shimmer-loading-en-dark.png" : null;
+        if (screenshot) {
+          // Freeze the real animation midway through its sweep so the highlight is visible.
+          await page.evaluate(() => {
+            window.scrollTo(0, 0);
+            for (const a of document.getAnimations()) {
+              if (a.animationName === "ph-shimmer") { a.pause(); a.currentTime = 675; }
+            }
+          });
+          await page.screenshot({ path:path.join(EVIDENCE, screenshot), animations:"allow" });
+          await page.evaluate(() => {
+            for (const a of document.getAnimations()) if (a.animationName === "ph-shimmer") a.play();
+          });
+        }
+
+        await page.emulateMedia({ reducedMotion:"reduce" });
+        const reduced = await inspect();
+        assert.equal(reduced.skeletons.length, 29);
+        for (const x of reduced.skeletons) {
+          assert.equal(x.name, "none", x.kind + " animates under reduced motion");
+          assert(!x.running, x.kind + " still running under reduced motion");
+          assert.equal(x.image, "none", x.kind + " reduced-motion skeleton is not static");
+        }
+        assert.equal(reduced.running, 0);
+        await layout();
+
+        // Restore motion before releasing data to prove loading itself removes the animation.
+        await page.emulateMedia({ reducedMotion:"no-preference" });
+        g.release();
+        await assertHome(lang, theme);
+        await page.waitForFunction(() => document.querySelectorAll("[data-holding-row] svg.spark-svg path").length === 28);
+        await settle(200);
+        const after = await inspect();
+        assert.equal(after.skeletons.length, 0, "Skeletons remain after data loads");
+        assert.equal(await page.locator('[data-testid="chart-skeleton"], [data-testid="spark-skeleton"]').count(), 0);
+        assert.equal(after.running, 0, "Shimmer animation remains after data loads");
+        for (const [key, before] of Object.entries(during.boxes)) {
+          const next = after.boxes[key];
+          assert(before && next && before.every((n, i) => Math.abs(n - next[i]) <= 1),
+            "Layout shift in " + key + ": " + JSON.stringify({ before, next }));
+        }
+        await layout();
+        if (lang === "zh" && theme === "light") {
+          await page.evaluate(() => window.scrollTo(0, 0));
+          await shot("shimmer-loaded-zh-light.png");
+        }
+        return "29 skeletons shimmering; none remaining; stable layout";
+      } finally {
+        g.release();
+      }
+    });
+  }
+
+  await check("Shimmer: initial reduced-motion preference and stock detail chart", async () => {
+    const g = gate(url => new URL(url).hostname === "ts-api.cnbc.com");
+    try {
+      await open({ lang:"en", theme:"dark", route:"stock/NVDA", hold:g.hold });
+      const skeleton = page.locator('[data-testid="chart-skeleton"]');
+      await skeleton.waitFor();
+      assert.equal(await skeleton.evaluate(el => getComputedStyle(el).animationName), "none");
+      await page.emulateMedia({ reducedMotion:"no-preference" });
+      assert.equal(await skeleton.evaluate(el => getComputedStyle(el).animationName), "ph-shimmer");
+      const before = await page.locator(".chart-wrap").boundingBox();
+      await layout();
+      g.release();
+      await page.locator(".chart-block svg.chart-svg").waitFor();
+      await settle();
+      assert.equal(await page.locator(".chart-skeleton, .spark-skeleton").count(), 0);
+      assert.equal(await page.evaluate(() => document.getAnimations().filter(a => a.animationName === "ph-shimmer").length), 0);
+      const after = await page.locator(".chart-wrap").boundingBox();
+      assert(before && after && Math.abs(before.width - after.width) <= 1 && Math.abs(before.height - after.height) <= 1,
+        "Detail chart size changed: " + JSON.stringify({ before, after }));
+      await layout();
+    } finally {
+      g.release();
+    }
+  });
+
   // Add-stock feature (top-bar + button and bottom sheet).
   const countLabel = async () => (await page.locator(".section-title-v2").innerText()).trim();
   const totalValue = async () => Number((await page.locator('[data-testid="headline-equity"]').innerText()).replace(/[^0-9.-]/g, ""));
@@ -1732,4 +1877,4 @@ async function tests() {
 }
 
 
-await run(tests, ["zh-light.png","zh-dark.png","en-light.png","en-dark.png","add-stock-sheet-zh-light.png","add-stock-review-zh-light.png","add-stock-added-zh-light.png","add-stock-sheet-en-dark.png","add-stock-invalid-hint-zh-light.png","add-stock-invalid-hint-en-dark.png","limit-toggle-zh-light.png","limit-orders-sheet-zh-light.png","limit-detail-line-zh-light.png","limit-filled-toast-zh-light.png","limit-toggle-en-dark.png","limit-immediate-fill-zh-light.png","limit-immediate-fill-en-dark.png"]);
+await run(tests, ["zh-light.png","zh-dark.png","en-light.png","en-dark.png","add-stock-sheet-zh-light.png","add-stock-review-zh-light.png","add-stock-added-zh-light.png","add-stock-sheet-en-dark.png","add-stock-invalid-hint-zh-light.png","add-stock-invalid-hint-en-dark.png","limit-toggle-zh-light.png","limit-orders-sheet-zh-light.png","limit-detail-line-zh-light.png","limit-filled-toast-zh-light.png","limit-toggle-en-dark.png","limit-immediate-fill-zh-light.png","limit-immediate-fill-en-dark.png","shimmer-loading-zh-light.png","shimmer-loading-en-dark.png","shimmer-loaded-zh-light.png"]);
