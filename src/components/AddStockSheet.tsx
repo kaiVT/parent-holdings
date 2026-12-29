@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { COPY, type Locale } from "../data/i18n";
 import { formatMoney, formatShares } from "../lib/chartMath";
 import { lookupSymbol, type SymbolLookup } from "../lib/market";
+import { blockFollowupTaps } from "../lib/confirmGuard";
 
 interface Props {
   open: boolean;
@@ -27,7 +28,7 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
   const [picked, setPicked] = useState<SymbolLookup | null>(null);
   const [sharesStr, setSharesStr] = useState("");
   const [costStr, setCostStr] = useState("");
-  const [error, setError] = useState("");
+  const [touched, setTouched] = useState({ shares: false, cost: false });
   const inputRef = useRef<HTMLInputElement | null>(null);
   const heldRef = useRef(heldSymbols);
   heldRef.current = heldSymbols;
@@ -40,7 +41,7 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
     setPicked(null);
     setSharesStr("");
     setCostStr("");
-    setError("");
+    setTouched({ shares: false, cost: false });
     const id = window.setTimeout(() => inputRef.current?.focus(), 60);
     return () => window.clearTimeout(id);
   }, [open]);
@@ -83,7 +84,7 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
     setPicked(info);
     setSharesStr("");
     setCostStr(info.last > 0 ? info.last.toFixed(2) : "");
-    setError("");
+    setTouched({ shares: false, cost: false });
     setStep("input");
   };
 
@@ -95,16 +96,14 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
   const totalCost = sharesOk && costOk ? shares * cost : 0;
   const marketValue = sharesOk ? shares * price : 0;
 
+  const showSharesHint = touched.shares && !sharesOk;
+  const showCostHint = touched.cost && !costOk;
+
   const handlePreview = () => {
-    if (!sharesOk) {
-      setError(t.errPositiveShares);
+    if (!sharesOk || !costOk) {
+      setTouched({ shares: true, cost: true });
       return;
     }
-    if (!costOk) {
-      setError(t.errPositivePrice);
-      return;
-    }
-    setError("");
     setStep("review");
   };
 
@@ -216,11 +215,19 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
                 value={sharesStr}
                 onChange={(e) => {
                   setSharesStr(e.target.value);
-                  setError("");
+                  setTouched((prev) => ({ ...prev, shares: true }));
                 }}
                 placeholder="0"
+                onBlur={() => setTouched((prev) => ({ ...prev, shares: true }))}
+                aria-invalid={showSharesHint}
+                aria-describedby={showSharesHint ? "add-stock-shares-error" : undefined}
                 data-testid="add-stock-shares"
               />
+              {showSharesHint && (
+                <span className="field-error" id="add-stock-shares-error" data-testid="add-stock-shares-error">
+                  {t.addSharesHint}
+                </span>
+              )}
             </label>
             <label className="field-label">
               <span>{t.avgCostPerShare}</span>
@@ -235,33 +242,46 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
                   value={costStr}
                   onChange={(e) => {
                     setCostStr(e.target.value);
-                    setError("");
+                    setTouched((prev) => ({ ...prev, cost: true }));
                   }}
                   placeholder="0.00"
+                  onBlur={() => setTouched((prev) => ({ ...prev, cost: true }))}
+                  aria-invalid={showCostHint}
+                  aria-describedby={showCostHint ? "add-stock-cost-error" : undefined}
                   data-testid="add-stock-cost"
                 />
               </span>
+              {showCostHint && (
+                <span className="field-error" id="add-stock-cost-error" data-testid="add-stock-cost-error">
+                  {t.addCostHint}
+                </span>
+              )}
             </label>
             <div className="add-total">
               <span>{t.totalCost}</span>
               <strong data-testid="add-stock-total">{formatMoney(totalCost)}</strong>
             </div>
 
-            {error && <p className="field-error">{error}</p>}
-
             <div className="sheet-actions">
               <button type="button" className="btn-secondary" onClick={onClose}>
                 {t.cancel}
               </button>
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={!sharesOk || !costOk}
-                onClick={handlePreview}
-                data-testid="add-stock-preview"
+              <div
+                className="add-preview-wrap"
+                onClick={() => {
+                  if (!sharesOk || !costOk) handlePreview();
+                }}
               >
-                {t.review}
-              </button>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={!sharesOk || !costOk}
+                  onClick={handlePreview}
+                  data-testid="add-stock-preview"
+                >
+                  {t.review}
+                </button>
+              </div>
             </div>
             <p className="add-note">{t.savedLocally}</p>
           </div>
@@ -284,6 +304,7 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
                 type="button"
                 className="btn-primary"
                 onClick={() => {
+                  blockFollowupTaps();
                   onAdd(picked.symbol, shares, cost, picked.name);
                   onClose();
                 }}

@@ -1453,6 +1453,12 @@ input {
 .add-inputwrap input.add-dollar {
   padding-left: 30px;
 }
+.add-preview-wrap {
+  display: grid;
+}
+.add-preview-wrap > button:disabled {
+  pointer-events: none;
+}
 .add-total {
   display: flex;
   justify-content: space-between;

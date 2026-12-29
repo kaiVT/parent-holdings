@@ -826,6 +826,167 @@ async function tests() {
       });
     }
   }
+
+  // #12: confirmation must not pass a second tap through to the page underneath.
+  const tid = (id) => page.locator('[data-testid="' + id + '"]');
+  const center = async (loc) => {
+    const b = await loc.boundingBox();
+    assert(b, "Element has no bounding box");
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  const underlying = async ({ x, y }) => page.evaluate(([x, y]) => {
+    const el = document.elementFromPoint(x, y)?.closest("button, a, [data-holding-row]");
+    return el ? (el.getAttribute("data-holding-row") || el.getAttribute("data-testid") || el.className) : "";
+  }, [x, y]);
+  const overlayData = async () => JSON.parse(await page.evaluate(() => localStorage.getItem("parent-holdings.overlay.v1")) || "{}");
+
+  await check("#12 double-tap confirm adds exactly one stock and stays on home", async () => {
+    for (const delay of [120, 250]) {
+      await open({ lang: "zh" });
+      await readyHome();
+      await page.locator('[data-holding-row="QQQ"]').scrollIntoViewIfNeeded();
+      await tid("add-stock-btn").click();
+      await lookupTicker("AAPL");
+      await tid("add-stock-match").click();
+      await tid("add-stock-shares").fill("0.5");
+      await tid("add-stock-cost").fill("300");
+      await tid("add-stock-preview").click();
+      await tid("add-stock-confirm").waitFor();
+      await settle();
+      const p = await center(tid("add-stock-confirm"));
+      await page.locator('[data-holding-row="QQQ"]').evaluate((el, y) => {
+        const b = el.getBoundingClientRect();
+        window.scrollBy({ top: b.top + b.height / 2 - y, behavior: "instant" });
+      }, p.y);
+      await settle();
+      const at = await center(tid("add-stock-confirm"));
+      await page.touchscreen.tap(at.x, at.y);
+      await page.waitForTimeout(delay);
+      const under = await underlying(at);
+      assert((await renderedRows()).includes(under), "Test setup: expected a holding row underneath the confirm button, got " + under);
+      await page.touchscreen.tap(at.x, at.y);
+      await page.waitForTimeout(600);
+      assert(!new URL(page.url()).pathname.includes("/stock/"), "Second tap opened a detail page: " + page.url());
+      assert.equal(await tid("add-stock-sheet").count(), 0);
+      assert.equal(await page.locator('[data-holding-row="AAPL"]').count(), 1);
+      assert.equal((await renderedRows()).length, 29);
+      assert.equal((await overlayData()).AAPL.quantity, 0.5);
+    }
+    // Normal navigation must work again after the brief blocking period.
+    await page.touchscreen.tap(...Object.values(await center(page.locator('[data-holding-row="QQQ"]'))));
+    await page.waitForURL(/stock\/QQQ/);
+  });
+
+  await check("#12 double-tap confirm on add/reduce sheet does not reach the page underneath", async () => {
+    for (const mode of ["add", "reduce", "remove"]) {
+      await open({ lang: "zh", route: "stock/NVDA" });
+      const trigger = tid(mode === "add" ? "add-pos-btn" : "reduce-pos-btn");
+      await trigger.click();
+      await tid("edit-shares-input").fill(mode === "remove" ? "30" : "1");
+      await tid("edit-review-btn").click();
+      await tid("edit-confirm-btn").waitFor();
+      await settle();
+      const p = await center(tid("edit-confirm-btn"));
+      await page.touchscreen.tap(p.x, p.y);
+      await page.waitForTimeout(150);
+      await page.locator('[role="dialog"]').waitFor({ state: "detached" });
+      if (mode === "remove") {
+        await page.locator('[data-holding-row="QQQ"]').waitFor();
+        await page.locator('[data-holding-row="QQQ"]').evaluate((el, y) => {
+          const b = el.getBoundingClientRect();
+          window.scrollBy({ top: b.top + b.height / 2 - y, behavior: "instant" });
+        }, p.y);
+      }
+      const under = await underlying(p);
+      assert(under, "Test setup: no control underneath for " + mode);
+      await page.touchscreen.tap(p.x, p.y);
+      await page.waitForTimeout(600);
+      assert.equal(await page.locator('[role="dialog"]').count(), 0, mode + ": second tap reopened a sheet");
+      const urlPath = new URL(page.url()).pathname;
+      if (mode === "remove") {
+        assert.equal(urlPath.replace(/\/?$/, "/"), BASE, "Removing position: second tap navigated to " + page.url());
+        assert.equal((await renderedRows()).length, 27);
+      } else {
+        assert.equal(urlPath, BASE + "stock/NVDA");
+        assert.equal((await overlayData()).NVDA.quantity, mode === "add" ? 31 : 29);
+      }
+    }
+  });
+
+  await check("#12 invalid shares and cost show hints only after interaction", async () => {
+    for (const [lang, theme] of [["zh", "light"], ["en", "dark"]]) {
+      await open({ lang, theme });
+      await readyHome();
+      const sharesHint = lang === "zh" ? "请输入大于 0 的股数" : "Enter shares greater than 0";
+      const costHint = lang === "zh" ? "请输入大于 0 的成本" : "Enter a cost greater than 0";
+      const start = async () => {
+        await tid("add-stock-btn").click();
+        await lookupTicker("AAPL");
+        await tid("add-stock-match").click();
+        await tid("add-stock-shares").waitFor();
+        await settle(150);
+      };
+      const hints = async (shares, cost) => {
+        const sheet = tid("add-stock-sheet");
+        const errorsShown = await sheet.locator(".field-error").allInnerTexts();
+        assert.deepEqual(errorsShown.map(s => s.trim()), [shares && sharesHint, cost && costHint].filter(Boolean));
+      };
+      await start();
+      await hints(false, false);
+      assert(await tid("add-stock-preview").isDisabled());
+
+      // Tapping the disabled preview button explains the untouched empty field.
+      const p = await center(tid("add-stock-preview"));
+      await page.touchscreen.tap(p.x, p.y);
+      await settle(50);
+      await hints(true, false);
+      assert.equal(await tid("add-stock-confirm").count(), 0);
+
+      await tid("add-stock-shares").fill("2");
+      await hints(false, false);
+      for (const field of ["shares", "cost"]) {
+        const input = tid("add-stock-" + field);
+        const hint = tid("add-stock-" + field + "-error");
+        for (const value of ["0", "-1", ""]) {
+          await input.fill("2");
+          await input.fill(value);
+          await hint.waitFor({ state: "visible" });
+          await hints(field === "shares", field === "cost");
+          assert(await tid("add-stock-preview").isDisabled(), field + " invalid value enabled preview: " + value);
+          const a = await input.boundingBox(), b = await hint.boundingBox();
+          assert(b.y >= a.y + a.height - 1, field + " hint is not below its input");
+        }
+        await input.fill("0.5");
+        await hints(false, false);
+      }
+      assert(!(await tid("add-stock-preview").isDisabled()), "Valid fractional values did not enable preview");
+
+      // Reopening resets the validation state.
+      await page.getByRole("dialog").locator(".sheet-actions .btn-secondary").click();
+      await tid("add-stock-sheet").waitFor({ state: "detached" });
+      await start();
+      await hints(false, false);
+      await tid("add-stock-shares").fill("0");
+      await hints(true, false);
+      await tid("add-stock-cost").fill("-5");
+      await hints(true, true);
+      await page.evaluate(() => document.activeElement?.blur());
+      await layout();
+      await cleanText();
+      await page.locator('[data-testid="add-stock-sheet"]').evaluate(el => {
+        const panel = el.getBoundingClientRect();
+        const items = [...el.querySelectorAll(".field-label, .add-total, .sheet-actions, .add-note")].map(e => e.getBoundingClientRect());
+        if (panel.top < 0 || panel.bottom > innerHeight + 1) throw new Error("Sheet exceeds viewport");
+        for (const h of el.querySelectorAll(".field-error")) {
+          if (h.scrollWidth > h.clientWidth + 1) throw new Error("Hint is truncated");
+        }
+        for (let i = 1; i < items.length; i++) {
+          if (items[i].top < items[i - 1].bottom - 1) throw new Error("Sheet elements overlap");
+        }
+      });
+      await shot("add-stock-invalid-hint-" + lang + "-" + theme + ".png");
+    }
+  });
 }
 
-await run(tests, ["zh-light.png","zh-dark.png","en-light.png","en-dark.png","add-stock-sheet-zh-light.png","add-stock-review-zh-light.png","add-stock-added-zh-light.png","add-stock-sheet-en-dark.png"]);
+await run(tests, ["zh-light.png","zh-dark.png","en-light.png","en-dark.png","add-stock-sheet-zh-light.png","add-stock-review-zh-light.png","add-stock-added-zh-light.png","add-stock-sheet-en-dark.png","add-stock-invalid-hint-zh-light.png","add-stock-invalid-hint-en-dark.png"]);

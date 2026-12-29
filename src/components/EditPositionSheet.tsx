@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import type { BaseHolding } from "../data/holdings";
 import { COPY, type Locale } from "../data/i18n";
 import { formatMoney, formatShares } from "../lib/chartMath";
+import { blockFollowupTaps } from "../lib/confirmGuard";
 
 export type EditMode = "add" | "reduce";
 
@@ -173,6 +174,7 @@ export const EditPositionSheet: React.FC<Props> = ({
                 type="button"
                 className="btn-primary"
                 onClick={() => {
+                  blockFollowupTaps();
                   onConfirm(nextQty, nextAvg);
                   onClose();
                 }}
