@@ -1216,6 +1216,30 @@ async function tests() {
       limitLows = {};
     });
 
+    await check("Limit buy: cancelling the last order closes the list and it stays closed when a new order is placed", async () => {
+      limitLows = { NVDA: 999 };
+      await openWith({ orders: [order("a", "NVDA", 100, 10)] });
+      await readyHome();
+      await waitFor(async () => (await pillText()) === "挂单 · 1");
+      await tid("limit-orders-pill").click();
+      await tid("limit-orders-sheet").waitFor();
+      await tid("limit-order-cancel").click();
+      await tid("limit-orders-sheet").waitFor({ state: "detached" });
+      await page.waitForTimeout(700);
+      await page.locator('[data-holding-row="NVDA"]').click();
+      await tid("add-pos-btn").click();
+      await tid("price-mode-limit").click();
+      await tid("limit-target").fill("100");
+      await tid("limit-shares").fill("5");
+      await tid("limit-place-btn").click();
+      await page.waitForTimeout(800);
+      await page.locator('[data-testid="back-btn"]').click();
+      await readyHome();
+      await waitFor(async () => (await pillText()) === "挂单 · 1");
+      assert.equal(await tid("limit-orders-sheet").count(), 0, "Orders sheet reopened by itself after a new order");
+      limitLows = {};
+    });
+
     await check("Limit buy: double-tap Place order stores one order and stays on the detail page", async () => {
       limitLows = { NVDA: 999 };
       await openWith();

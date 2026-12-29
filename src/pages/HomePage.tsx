@@ -156,6 +156,9 @@ export const HomePage: React.FC<Props> = ({
   const [themeOpen, setThemeOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [ordersOpen, setOrdersOpen] = useState(false);
+  useEffect(() => {
+    if (limitOrders.length === 0) setOrdersOpen(false);
+  }, [limitOrders.length]);
   const [scrubPoint, setScrubPoint] = useState<ChartPoint | null>(null);
 
   const positionsRef = useRef<HTMLElement | null>(null);
