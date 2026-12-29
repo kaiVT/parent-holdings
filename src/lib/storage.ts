@@ -5,6 +5,8 @@ export const LOCALE_KEY = "parent-holdings.locale.v1";
 export const OVERLAY_KEY = "parent-holdings.overlay.v1";
 export const METRIC_KEY = "parent-holdings.metric.v1";
 export const THEME_KEY = "parent-holdings.theme.v1";
+export const LIMIT_ORDERS_KEY = "parent-holdings.limitOrders.v1";
+export const LIMIT_FILLS_KEY = "parent-holdings.limitFills.v1";
 export type ThemePref = "system" | "light" | "dark";
 
 export interface PositionOverride {
@@ -18,6 +20,30 @@ export interface PositionOverride {
 }
 
 export type PositionOverlayMap = Record<string, PositionOverride>;
+
+/** A simulated limit buy. Fills at `targetPrice` once the price has traded at or below it. */
+export interface LimitOrder {
+  id: string;
+  symbol: string;
+  targetPrice: number;
+  shares: number;
+  /** Epoch ms when the order was placed. */
+  placedAt: number;
+  /** Company name, used when the fill creates a new holding. */
+  name?: string;
+}
+
+/** A fill the user has not been shown yet. */
+export interface LimitFill {
+  id: string;
+  symbol: string;
+  shares: number;
+  price: number;
+  /** Holding after the fill. */
+  quantity: number;
+  averagePrice: number;
+  filledAt: number;
+}
 
 export function loadLocale(): Locale {
   try {
@@ -105,6 +131,58 @@ export function applyOverlay(overlay: PositionOverlayMap): BaseHolding[] {
   return out;
 }
 
+const SYMBOL_RE = /^[A-Z][A-Z0-9.\-]{0,9}$/;
+
+export function loadLimitOrders(): LimitOrder[] {
+  try {
+    const raw = localStorage.getItem(LIMIT_ORDERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (o): o is LimitOrder =>
+        o &&
+        typeof o.id === "string" &&
+        typeof o.symbol === "string" &&
+        SYMBOL_RE.test(o.symbol) &&
+        Number.isFinite(o.targetPrice) &&
+        o.targetPrice > 0 &&
+        Number.isFinite(o.shares) &&
+        o.shares > 0 &&
+        Number.isFinite(o.placedAt) &&
+        o.placedAt > 0
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveLimitOrders(orders: LimitOrder[]): void {
+  try {
+    localStorage.setItem(LIMIT_ORDERS_KEY, JSON.stringify(orders));
+  } catch {}
+}
+
+export function loadLimitFills(): LimitFill[] {
+  try {
+    const raw = localStorage.getItem(LIMIT_FILLS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (f): f is LimitFill =>
+        f && typeof f.id === "string" && typeof f.symbol === "string" && Number.isFinite(f.shares) && Number.isFinite(f.price)
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveLimitFills(fills: LimitFill[]): void {
+  try {
+    localStorage.setItem(LIMIT_FILLS_KEY, JSON.stringify(fills));
+  } catch {}
+}
 
 export function loadTheme(): ThemePref {
   try {

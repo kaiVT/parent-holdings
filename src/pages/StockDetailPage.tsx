@@ -28,6 +28,8 @@ import { formatClockEt } from "../lib/session";
 import { InteractiveChart } from "../components/InteractiveChart";
 import { EditPositionSheet, type EditMode } from "../components/EditPositionSheet";
 import { ThemeSheet } from "../components/ThemeSheet";
+import { LimitFillBanner } from "../components/LimitControls";
+import type { LimitFill, LimitOrder } from "../lib/storage";
 import type { ThemePref } from "../lib/storage";
 
 interface Props {
@@ -42,6 +44,10 @@ interface Props {
   theme: ThemePref;
   onThemeChange: (theme: ThemePref) => void;
   onUpdatePosition: (symbol: string, nextQty: number, nextAvg: number) => void;
+  limitOrders?: LimitOrder[];
+  limitFills?: LimitFill[];
+  onPlaceLimit?: (symbol: string, targetPrice: number, shares: number, name?: string) => void;
+  onCancelLimit?: (id: string) => void;
   onNavigateWithFocus: (target: "positions" | "search") => void;
 }
 
@@ -57,6 +63,10 @@ export const StockDetailPage: React.FC<Props> = ({
   theme,
   onThemeChange,
   onUpdatePosition,
+  limitOrders = [],
+  limitFills = [],
+  onPlaceLimit,
+  onCancelLimit,
 }) => {
   const { symbol = "" } = useParams();
   const navigate = useNavigate();
@@ -371,6 +381,8 @@ export const StockDetailPage: React.FC<Props> = ({
         </p>
       </header>
 
+      <LimitFillBanner fills={limitFills} locale={locale} />
+
       {range === "1W" && !dailyCloses && weekMissing && (
         <div className="fallback-banner" role="status" data-testid="week-missing-note">
           {t.weekMissingNotice}
@@ -464,6 +476,17 @@ export const StockDetailPage: React.FC<Props> = ({
           </div>
         </div>
 
+        {limitOrders
+          .filter((o) => o.symbol === sym)
+          .map((o) => (
+            <div className="limit-pending" key={o.id} data-testid="limit-pending-line">
+              <span>{t.limitPendingLine(formatMoney(o.targetPrice), formatShares(o.shares))}</span>
+              <button type="button" className="limit-cancel" onClick={() => onCancelLimit?.(o.id)} data-testid="limit-pending-cancel">
+                {t.limitCancel}
+              </button>
+            </div>
+          ))}
+
         <div className="pos-actions">
           <button
             type="button"
@@ -512,6 +535,7 @@ export const StockDetailPage: React.FC<Props> = ({
           }
         }}
         onClose={() => setEditMode(null)}
+        onPlaceLimit={onPlaceLimit ? (target, shares) => onPlaceLimit(sym, target, shares, holding.name) : undefined}
       />
       <ThemeSheet
         open={themeOpen}

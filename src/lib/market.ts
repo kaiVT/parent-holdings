@@ -16,6 +16,8 @@ export interface Quote {
   /** Epoch ms of the extended price. */
   extTimeMs?: number;
   extKind?: "pre" | "post";
+  /** Regular-session day low, when the live feed provides it. */
+  dayLow?: number;
 }
 
 export function stripExtended(quotes: Record<string, Quote>): Record<string, Quote> {
@@ -178,6 +180,8 @@ export async function fetchQuotes(
         lastTimeDate: String(q.last_timedate || ""),
         marketStatus: String(q.curmktstatus || ""),
       };
+      const dayLow = parseNum(q.low);
+      if (Number.isFinite(dayLow) && dayLow > 0) quotes[sym].dayLow = dayLow;
       const ext = q.ExtendedMktQuote;
       if (ext && typeof ext === "object") {
         const extPrice = parseNum(ext.last);
