@@ -1,5 +1,6 @@
 import { etWallClockToEpoch, getEtParts } from "./chartMath";
-import { parseNum } from "./market";
+import { parseNum, type Quote } from "./market";
+import { marketState } from "./session";
 import type { LimitOrder } from "./storage";
 
 /**
@@ -7,7 +8,8 @@ import type { LimitOrder } from "./storage";
  *
  * Rule: an order fills when the stock's regular-session (9:30–16:00 ET) low at any time after the
  * order was placed is at or below the target price, or when a live regular-session trade after
- * placement is at or below it. Fill price is the target price.
+ * placement is at or below it. Fill price is the first triggering bar's open when it gapped below
+ * the target, otherwise the target. An order already marketable at placement fills immediately.
  *
  * History comes from the same free CNBC chart feed the charts use, which carries a low per bar:
  * 1D = 1-minute bars for the last ~2 sessions, 5D = 5-minute bars for the last ~6 sessions,
@@ -20,6 +22,7 @@ export interface LowBar {
   /** Bar start, epoch ms. */
   t: number;
   low: number;
+  open?: number;
 }
 
 export interface LowHistory {
@@ -32,6 +35,7 @@ export interface LiveQuoteLite {
   last: number;
   lastTimeMs: number;
   dayLow?: number;
+  dayOpen?: number;
 }
 
 const OPEN_MIN = 9 * 60 + 30;
@@ -65,6 +69,37 @@ function isWeekdayKey(key: string): boolean {
   return d !== 0 && d !== 6;
 }
 
+export const MAX_INPUT = 1_000_000_000;
+export const validInput = (n: number): boolean => Number.isFinite(n) && n > 0 && n <= MAX_INPUT;
+export const tooLargeInput = (s: string): boolean => s.trim() !== "" && Number(s) > MAX_INPUT;
+export const validInputStr = (s: string): boolean => s.trim() !== "" && validInput(Number(s));
+
+const positive = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n > 0;
+
+/** Quotes refresh every minute; allow infrequently traded symbols a few minutes between trades. */
+const MAX_QUOTE_AGE_MS = 10 * 60_000;
+
+export interface PlacementQuote {
+  last: number;
+  lastTime?: string;
+  marketStatus?: string;
+}
+
+/** Current regular-session price usable for an immediate fill, or null when closed or stale. */
+export function immediatePrice(q: PlacementQuote | null | undefined, quotes: Record<string, Quote>, now = Date.now()): number | null {
+  if (!q || !positive(q.last) || !q.lastTime || /^\d{4}-\d{2}-\d{2}$/.test(q.lastTime.trim())) return null;
+  const t = Date.parse(q.lastTime);
+  if (!Number.isFinite(t) || now - t > MAX_QUOTE_AGE_MS || t - now > MIN) return null;
+  const p = getEtParts(now);
+  if (!isWeekdayKey(p.dateKey) || p.minutesOfDay < OPEN_MIN || p.minutesOfDay >= CLOSE_MIN) return null;
+  const qp = getEtParts(t);
+  if (qp.dateKey !== p.dateKey || qp.minutesOfDay < OPEN_MIN || qp.minutesOfDay >= CLOSE_MIN) return null;
+  const status = (q.marketStatus || "").toUpperCase();
+  if (!status.includes("REG") && status !== "OPEN") return null;
+  if (Object.keys(quotes).length && marketState(quotes, now).phase !== "regular") return null;
+  return q.last;
+}
+
 /**
  * True when intraday bars reach back to placement: placement is on or after the first bar, on the
  * same day, or after the previous session's close with no session in between (overnight, weekend,
@@ -83,53 +118,62 @@ function intradayCovers(firstBarT: number, placed: number, daily: LowBar[]): boo
   return true;
 }
 
-/** Lowest regular-session price seen since placement, or null when nothing reliable is known. */
-export function lowestSince(order: LimitOrder, history: LowHistory | null, quote: LiveQuoteLite | null): number | null {
+/** Regular-session bars that can only contain prices from after placement, in time order. */
+function eligibleBars(order: LimitOrder, history: LowHistory | null): LowBar[] {
   const placed = order.placedAt;
-  const lows: number[] = [];
-
-  if (history) {
-    const intra = history.intraday.filter((b) => regular(b.t)).sort((a, b) => a.t - b.t);
-    const first = intra[0];
-    if (first && intradayCovers(first.t, placed, history.daily)) {
-      // Only bars that start at or after placement: an earlier bar may hold a low from before it.
-      for (const b of intra) if (b.t >= placed) lows.push(b.low);
-    } else if (history.daily.length > 0) {
-      const placedKey = getEtParts(placed).dateKey;
-      for (const d of history.daily) {
-        const key = getEtParts(d.t).dateKey;
-        if (key > placedKey) lows.push(d.low);
-        else if (key === placedKey && placed <= sessionOpen(d.t)) lows.push(d.low);
-      }
-      const dailyKeys = new Set(history.daily.map((d) => getEtParts(d.t).dateKey));
-      for (const b of intra) {
-        if (!dailyKeys.has(getEtParts(b.t).dateKey) && b.t >= placed) lows.push(b.low);
-      }
+  if (!history) return [];
+  const out: LowBar[] = [];
+  const intra = history.intraday.filter((b) => regular(b.t)).sort((a, b) => a.t - b.t);
+  const first = intra[0];
+  if (first && intradayCovers(first.t, placed, history.daily)) {
+    // Only bars that start at or after placement: an earlier bar may hold a low from before it.
+    for (const b of intra) if (b.t >= placed) out.push(b);
+  } else if (history.daily.length > 0) {
+    const placedKey = getEtParts(placed).dateKey;
+    for (const d of history.daily) {
+      const key = getEtParts(d.t).dateKey;
+      if (key > placedKey) out.push(d);
+      else if (key === placedKey && placed <= sessionOpen(d.t)) out.push(d);
+    }
+    const dailyKeys = new Set(history.daily.map((d) => getEtParts(d.t).dateKey));
+    for (const b of intra) {
+      if (!dailyKeys.has(getEtParts(b.t).dateKey) && b.t >= placed) out.push(b);
     }
   }
+  return out.filter((b) => positive(b.low)).sort((a, b) => a.t - b.t);
+}
+
+/** Price at which a pending order fills, or null when it remains pending. */
+export function fillPrice(order: LimitOrder, history: LowHistory | null, quote: LiveQuoteLite | null): number | null {
+  const placed = order.placedAt;
+  const target = order.targetPrice;
+  const hit = (v: number): boolean => positive(v) && v <= target + 1e-9;
+  const atOpen = (open?: number): number => (positive(open) ? Math.min(target, open) : target);
+
+  const first = eligibleBars(order, history).find((b) => hit(b.low));
+  if (first) return atOpen(first.open);
 
   if (quote) {
-    if (quote.last > 0 && Number.isFinite(quote.lastTimeMs) && quote.lastTimeMs >= placed && regular(quote.lastTimeMs)) {
-      lows.push(quote.last);
-    }
+    const liveHit =
+      Number.isFinite(quote.lastTimeMs) && quote.lastTimeMs >= placed && regular(quote.lastTimeMs) && hit(quote.last);
     // Today's low covers the whole session, so it only counts when the order predates today's open.
     if (
       quote.dayLow &&
-      quote.dayLow > 0 &&
       Number.isFinite(quote.lastTimeMs) &&
-      placed <= sessionOpen(quote.lastTimeMs)
+      placed <= sessionOpen(quote.lastTimeMs) &&
+      hit(quote.dayLow)
     ) {
-      lows.push(quote.dayLow);
+      if (positive(quote.dayOpen) && quote.dayOpen <= target) return quote.dayOpen;
+      if (positive(quote.dayOpen)) return target;
+      return liveHit ? Math.min(target, quote.last) : target;
     }
+    if (liveHit) return Math.min(target, quote.last);
   }
-
-  const valid = lows.filter((v) => Number.isFinite(v) && v > 0);
-  return valid.length ? Math.min(...valid) : null;
+  return null;
 }
 
 export function shouldFill(order: LimitOrder, history: LowHistory | null, quote: LiveQuoteLite | null): boolean {
-  const low = lowestSince(order, history, quote);
-  return low !== null && low <= order.targetPrice + 1e-9;
+  return fillPrice(order, history, quote) !== null;
 }
 
 export function historyCoversPlacement(history: LowHistory, placedAt: number): boolean {
@@ -149,8 +193,9 @@ async function fetchChart(symbol: string, key: "1D" | "5D" | "1Y"): Promise<LowB
       const t = Number(b.tradeTimeinMills);
       const low = parseNum(b.low);
       const close = parseNum(b.close);
+      const open = parseNum(b.open);
       const v = Number.isFinite(low) && low > 0 ? low : close;
-      if (Number.isFinite(t) && t > 0 && Number.isFinite(v) && v > 0) out.push({ t, low: v });
+      if (Number.isFinite(t) && t > 0 && Number.isFinite(v) && v > 0) out.push({ t, low: v, ...(positive(open) ? { open } : {}) });
     }
     return out.length ? out : null;
   } catch {
@@ -219,6 +264,7 @@ export async function fetchLiveQuotes(symbols: string[]): Promise<Record<string,
         last,
         lastTimeMs: Date.parse(String(q.last_time || "")),
         dayLow: parseNum(q.low),
+        dayOpen: parseNum(q.open),
       };
     }
     return out;

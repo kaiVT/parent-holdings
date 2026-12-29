@@ -1532,6 +1532,28 @@ input {
   font-weight: 500;
   white-space: nowrap;
 }
+.limit-pill,
+.limit-cancel {
+  position: relative;
+}
+/* Expand touch targets to at least 44×44px without enlarging the visible controls. */
+.limit-pill::after,
+.limit-cancel::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(100%, 44px);
+  height: max(100%, 44px);
+  transform: translate(-50%, -50%);
+  z-index: 1;
+}
+.limit-marketable {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
 .limit-pill svg {
   width: 12px;
   height: 12px;

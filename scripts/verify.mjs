@@ -184,7 +184,7 @@ async function cachedFont(url, userAgent) {
 
 let origin;
 let chromium;
-async function openPage({ theme = "light", lang = "zh", storage = {}, route = "", hold = null } = {}) {
+async function openPage({ theme = "light", lang = "zh", storage = {}, route = "", hold = null, controlTime = false } = {}) {
   if (context) await context.close();
   context = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -202,7 +202,8 @@ async function openPage({ theme = "light", lang = "zh", storage = {}, route = ""
   }, storage);
   page = await context.newPage();
   page.setDefaultTimeout(8000);
-  await page.clock.setFixedTime(FIXED_NOW);
+  if (controlTime) await page.clock.install({ time: FIXED_NOW });
+  else await page.clock.setFixedTime(FIXED_NOW);
   page.on("console", msg => {
     if (msg.type() === "error") errors.push("console: " + msg.text());
   });
@@ -212,6 +213,9 @@ async function openPage({ theme = "light", lang = "zh", storage = {}, route = ""
     const url = r.request().url();
     try {
       if (url.startsWith(origin + "/")) {
+        if (url.endsWith("/fallback-quotes.json") && fallbackSnapshot) {
+          return await r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(fallbackSnapshot) });
+        }
         if (url.endsWith("/fallback-history.json")) {
           return await r.fulfill({ status:200, contentType:"application/json", body:JSON.stringify({ ranges:{} }) });
         }
@@ -226,6 +230,16 @@ async function openPage({ theme = "light", lang = "zh", storage = {}, route = ""
           contentType: font.type,
           headers: { "Access-Control-Allow-Origin": "*" },
           body: font.body,
+        });
+      }
+      if (
+        fallbackSnapshot && quotesDown && parsed.hostname === "quote.cnbc.com" &&
+        parsed.searchParams.get("symbols") === "MSFT"
+      ) {
+        // Malformed response exercises the lookup's cached-snapshot fallback.
+        return await r.fulfill({
+          status: 200, contentType: "application/json",
+          headers: { "Access-Control-Allow-Origin": "*" }, body: "invalid",
         });
       }
       const mocked = mock(url);
@@ -354,6 +368,9 @@ let missing = new Set();
 // Limit-buy fixtures: per-symbol regular-session low for chart bars, optional quote failure.
 let limitLows = {};
 let quotesDown = false;
+let quoteOverrides = {};
+let customBars = {};
+let fallbackSnapshot = null;
 const NOW = FIXED_NOW.getTime();
 
 function prices(symbol) {
@@ -400,6 +417,7 @@ function mock(raw) {
             low:String(low),
             code:0,
             ...(QUOTE_NAMES[symbol] ? { name:QUOTE_NAMES[symbol][0], exchange:QUOTE_NAMES[symbol][1] } : {}),
+            ...(quoteOverrides[symbol] || {}),
           };
         }),
       },
@@ -411,6 +429,7 @@ function mock(raw) {
     if (!match || !symbol) return undefined;
     const kind = match[1];
     if (kind === "1D" && missing.has(symbol)) return { barData:{ priceBars:[] } };
+    if (customBars[symbol]?.[kind]) return { barData:{ symbol, priceBars:customBars[symbol][kind] } };
     const p = prices(symbol);
     const bars = [];
     if (kind === "1D") {
@@ -1007,10 +1026,10 @@ async function tests() {
     const OVERLAY = "parent-holdings.overlay.v1";
     const placedEarlier = Date.parse("2026-12-23T15:00:00Z"); // 10:00 ET, before FIXED_NOW 12:00 ET
     const order = (id, symbol, targetPrice, shares, placedAt = placedEarlier) => ({ id, symbol, targetPrice, shares, placedAt });
-    const openWith = async ({ lang = "zh", theme = "light", orders = [], route = "" } = {}) => {
+    const openWith = async ({ lang = "zh", theme = "light", orders = [], route = "", controlTime = false } = {}) => {
       const storage = { "parent-holdings.locale.v1": lang, "parent-holdings.theme.v1": theme };
       if (orders.length) storage[ORDERS] = JSON.stringify(orders);
-      await openPage({ lang, theme, route, storage });
+      await openPage({ lang, theme, route, storage, controlTime });
     };
     const stored = async (key) => JSON.parse((await page.evaluate((k) => localStorage.getItem(k), key)) || "null");
     const pillText = async () => ((await tid("limit-orders-pill").count()) ? (await tid("limit-orders-pill").innerText()).trim() : "");
@@ -1284,9 +1303,433 @@ async function tests() {
       await shot("limit-toggle-en-dark.png");
       limitLows = {};
     });
+
+    // #13 Marketable limits fill at the available price, never above the limit.
+    const money = (n) => "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const near = (actual, expected, message) =>
+      assert(Math.abs(actual - expected) < 1e-8, message + ": " + actual + " != " + expected);
+    const reset13 = () => {
+      limitLows = {};
+      quoteOverrides = {};
+      customBars = {};
+      quotesDown = false;
+      fallbackSnapshot = null;
+    };
+    const heldForm = async (symbol, target, shares) => {
+      if (!page.url().includes("/stock/" + symbol)) {
+        await page.goto(origin + BASE + "stock/" + symbol, { waitUntil: "networkidle" });
+      }
+      await tid("add-pos-btn").click();
+      await tid("price-mode-limit").click();
+      await tid("limit-target").fill(String(target));
+      await tid("limit-shares").fill(String(shares));
+    };
+    const unheldForm = async (symbol, target, shares) => {
+      await tid("add-stock-btn").click();
+      await lookupTicker(symbol);
+      await tid("add-stock-match").click();
+      await tid("price-mode-limit").click();
+      await tid("add-limit-target").fill(String(target));
+      await tid("add-limit-shares").fill(String(shares));
+    };
+    const bannerText = async () => (await tid("limit-fill-banner").innerText()).replace(/\s+/g, " ");
+    const assertPending = async (count = 1) => {
+      await settle(300);
+      assert.equal(((await stored(ORDERS)) || []).length, count, "Wrong number of pending orders");
+      assert.equal(await stored(OVERLAY), null, "Holding changed although order should remain pending");
+      assert.equal(await tid("limit-fill-banner").count(), 0, "Unexpected fill toast");
+    };
+    const checkToastLayout = async () => {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await settle();
+      await noOverflow();
+      await tid("limit-fill-banner").evaluate(el => {
+        const r = el.getBoundingClientRect();
+        if (r.left < 0 || r.right > innerWidth + 1 || r.top < 0 || r.bottom > innerHeight + 1)
+          throw new Error("Fill toast is outside the viewport");
+        for (const node of [el, ...el.querySelectorAll("*")]) {
+          if (node.scrollWidth > node.clientWidth + 1 && node.clientWidth > 0)
+            throw new Error("Fill toast text is truncated");
+        }
+      });
+    };
+    const ohlc = (iso, open, low) => ({
+      ...bar(Date.parse(iso), open),
+      open: String(open),
+      low: String(low),
+      high: String(Math.max(open, low)),
+    });
+
+    await check("#13 marketable limit fills immediately at current price with correct cost and average", async () => {
+      reset13();
+      try {
+        await openWith();
+        await readyHome();
+        const h = holdings.find(x => x.symbol === "NVDA");
+        const fill = prices("NVDA").last;
+        await heldForm("NVDA", 200, 2);
+        assert((await tid("limit-marketable").innerText()).includes(money(fill)));
+        assert.equal((await tid("limit-est").innerText()).trim(), money(fill * 2));
+        await noOverflow();
+
+        const box = await tid("limit-place-btn").boundingBox();
+        await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+        await page.waitForTimeout(150);
+        await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+        await tid("limit-fill-banner").waitFor();
+
+        const qty = h.quantity + 2;
+        const avg = (h.quantity * h.price + 2 * fill) / qty;
+        const ov = await stored(OVERLAY);
+        near(ov.NVDA.quantity, qty, "Quantity");
+        near(ov.NVDA.averagePrice, avg, "Average");
+        near(ov.NVDA.quantity * ov.NVDA.averagePrice - h.quantity * h.price, fill * 2, "Added cost");
+        assert.equal(((await stored(ORDERS)) || []).length, 0, "Immediate fill left a pending order");
+        assert.equal(await tid("limit-pending-line").count(), 0);
+        const banner = await bannerText();
+        assert(banner.includes("NVDA 限价单已成交：2 股 @ " + money(fill)), banner);
+        assert(banner.includes(money(avg)), banner);
+        assert.equal((await tid("pos-avg-cost").innerText()).trim(), money(avg));
+        assert(page.url().includes("/stock/NVDA"));
+        await checkToastLayout();
+        await shot("limit-immediate-fill-zh-light.png");
+        await page.waitForTimeout(600);
+        await page.locator('[data-testid="back-btn"]').click();
+        await readyHome();
+        assert.equal(await tid("limit-orders-pill").count(), 0, "Pending pill shown after immediate fill");
+
+        const snap = await page.evaluate(() => ({ ...localStorage }));
+        await openPage({ lang: "zh", theme: "light", storage: snap });
+        await readyHome();
+        await settle(300);
+        near((await stored(OVERLAY)).NVDA.quantity, qty, "Fill repeated after reopening");
+        assert.equal(await tid("limit-orders-pill").count(), 0);
+      } finally { reset13(); }
+    });
+
+    await check("#13 unheld marketable order fills at current price with zero profit or loss", async () => {
+      reset13();
+      try {
+        await openWith({ lang: "en", theme: "dark" });
+        await readyHome();
+        const fill = prices("MSFT").last;
+        await unheldForm("MSFT", 110, 2);
+        assert((await tid("add-limit-marketable").innerText()).includes(money(fill)));
+        assert.equal((await tid("add-limit-est").innerText()).trim(), money(fill * 2));
+        await noOverflow();
+        await tid("add-limit-place-btn").click();
+        await tid("add-stock-sheet").waitFor({ state: "detached" });
+        await tid("limit-fill-banner").waitFor();
+        const banner = await bannerText();
+        assert(banner.includes(("MSFT limit order filled: 2 shares @ " + money(fill))), banner);
+        assert(banner.includes(money(fill)), banner);
+        const ov = await stored(OVERLAY);
+        assert.equal(ov.MSFT.quantity, 2);
+        assert.equal(ov.MSFT.averagePrice, fill);
+        await waitFor(async () => (await renderedRows()).length === 29);
+        assert.equal((await renderedRows()).filter(x => x === "MSFT").length, 1);
+        assert.equal(((await stored(ORDERS)) || []).length, 0);
+        assert.equal(await tid("limit-orders-pill").count(), 0);
+        await waitFor(async () => Math.abs((await totalValue()) - (expectedTotal() + 2 * fill)) <= 1);
+        await checkToastLayout();
+        await page.waitForTimeout(600);
+        await page.locator('[data-holding-row="MSFT"]').click();
+        await tid("pos-avg-cost").waitFor();
+        assert.equal((await tid("pos-avg-cost").innerText()).trim(), money(fill));
+        const totalReturn = (await page.locator(".returns-list .return-row").last().innerText()).replace(/\s+/g, " ");
+        assert(/Total return \+?\$0\.00 \(\+?0\.00%\)/.test(totalReturn), "P/L after fill: " + totalReturn);
+        await checkToastLayout();
+        await tid("limit-fill-banner").waitFor();
+        await shot("limit-immediate-fill-en-dark.png");
+      } finally { reset13(); }
+    });
+
+    await check("#13 equal limit fills immediately; pending orders are preserved alongside immediate fills", async () => {
+      reset13();
+      try {
+        await openWith({ orders: [order("keep", "QQQ", 1, 1)] , route: "stock/NVDA" });
+        await tid("add-pos-btn").waitFor();
+        const current = prices("NVDA").last;
+        await heldForm("NVDA", current, 0.5);
+        await tid("limit-place-btn").click();
+        await tid("limit-fill-banner").waitFor();
+        assert((await bannerText()).includes(money(current)));
+        assert.deepEqual((await stored(ORDERS)).map(o => o.id), ["keep"]);
+      } finally { reset13(); }
+    });
+
+    await check("#13 history fills at target when the first triggering bar opens above target", async () => {
+      reset13();
+      try {
+        customBars.NVDA = {
+          "1D": [
+            // Intentionally unordered: a later gap must not override the first chronological trigger.
+            ohlc("2026-12-23T16:30:00Z", 90, 89),
+            ohlc("2026-12-23T15:30:00Z", 104, 99),
+            ohlc("2026-12-23T14:30:00Z", 80, 79), // before placement
+            ohlc("2026-12-23T15:00:00Z", 110, 105),
+          ],
+        };
+        await openWith({ orders: [order("a", "NVDA", 100, 2)] });
+        await readyHome();
+        await tid("limit-fill-banner").waitFor();
+        const h = holdings.find(x => x.symbol === "NVDA");
+        near((await stored(OVERLAY)).NVDA.averagePrice, (h.quantity * h.price + 200) / (h.quantity + 2), "History average");
+        assert((await bannerText()).includes("@ $100.00"));
+      } finally { reset13(); }
+    });
+
+    await check("#13 history fills at the open when the first triggering bar gaps below target", async () => {
+      reset13();
+      try {
+        customBars.AAPL = {
+          "1D": [
+            ohlc("2026-12-23T15:00:00Z", 110, 105),
+            ohlc("2026-12-23T15:30:00Z", 94, 92),
+            ohlc("2026-12-23T16:30:00Z", 85, 84),
+          ],
+        };
+        // Older order: only daily bars reach its placement date.
+        customBars.MSFT = {
+          "1D": [ohlc("2026-12-23T14:30:00Z", 105, 104)],
+          "5D": [ohlc("2026-12-23T14:30:00Z", 105, 104)],
+          "1Y": [
+            ohlc("2026-12-18T05:00:00Z", 100, 99),
+            ohlc("2026-12-21T05:00:00Z", 93, 91),
+          ],
+        };
+        await openWith({
+          orders: [
+            { ...order("a", "AAPL", 100, 2), name: "Apple Inc." },
+            { ...order("b", "MSFT", 96, 1, Date.parse("2026-12-18T20:00:00Z")), name: "Microsoft Corporation" },
+          ],
+        });
+        await readyHome();
+        await waitFor(async () => {
+          const ov = await stored(OVERLAY);
+          return !!ov?.AAPL && !!ov?.MSFT;
+        });
+        const ov = await stored(OVERLAY);
+        assert.equal(ov.AAPL.averagePrice, 94);
+        assert.equal(ov.MSFT.averagePrice, 93);
+        const banner = await bannerText();
+        assert(banner.includes("AAPL 限价单已成交：2 股 @ $94.00"), banner);
+        assert(banner.includes("MSFT 限价单已成交：1 股 @ $93.00"), banner);
+      } finally { reset13(); }
+    });
+
+    await check("#13 every quote refresh evaluates all pending orders at the current price", async () => {
+      reset13();
+      try {
+        customBars.NVDA = { "1D": [ohlc("2026-12-23T14:30:00Z", 150, 149)] };
+        customBars.MSFT = { "1D": [ohlc("2026-12-23T14:30:00Z", 120, 119)] };
+        quoteOverrides.NVDA = { last: "150", low: "149" };
+        quoteOverrides.MSFT = { last: "120", low: "119" };
+        await openWith({
+          controlTime: true,
+          orders: [
+            order("a", "NVDA", 145, 1),
+            order("b", "MSFT", 110, 2),
+            order("c", "QQQ", 1, 1),
+          ],
+        });
+        await readyHome();
+        await assertPending(3);
+
+        // First refresh changes nothing; the next one must still evaluate every order.
+        await page.clock.fastForward(60_000);
+        await page.waitForLoadState("networkidle");
+        await assertPending(3);
+
+        quoteOverrides.NVDA = { last: "140", low: "140" };
+        quoteOverrides.MSFT = { last: "108", low: "108" };
+        await page.clock.fastForward(60_000);
+        await waitFor(async () => ((await stored(ORDERS)) || []).length === 1);
+        const ov = await stored(OVERLAY);
+        const h = holdings.find(x => x.symbol === "NVDA");
+        near(ov.NVDA.quantity, h.quantity + 1, "Refreshed quantity");
+        near(ov.NVDA.averagePrice, (h.quantity * h.price + 140) / (h.quantity + 1), "Refreshed average");
+        assert.equal(ov.MSFT.averagePrice, 108);
+        const banner = await bannerText();
+        assert(banner.includes("@ $140.00") && banner.includes("@ $108.00"), banner);
+        assert.deepEqual((await stored(ORDERS)).map(o => o.id), ["c"]);
+      } finally { reset13(); }
+    });
+
+    await check("#13 stale snapshot, old quotes, and closed market never fill immediately", async () => {
+      reset13();
+      try {
+        const snapshot = { fetchedAt: FIXED_NOW.toISOString(), quotes: {} };
+        for (const symbol of KNOWN_QUOTES) {
+          const p = prices(symbol);
+          snapshot.quotes[symbol] = {
+            symbol, last: p.last, previousClose: p.previous, change: p.delta, changePct: 0,
+            lastTime: FIXED_NOW.toISOString(), lastTimeDate: "", marketStatus: "REG_MKT",
+          };
+        }
+        fallbackSnapshot = snapshot;
+        quotesDown = true;
+        await openWith();
+        await page.locator("[data-holding-row]").first().waitFor();
+        await heldForm("NVDA", 1000, 1);
+        assert.equal(await tid("limit-marketable").count(), 0);
+        await tid("limit-place-btn").click();
+        await assertPending();
+        await page.waitForTimeout(600);
+        await page.goto(origin + BASE, { waitUntil: "networkidle" });
+        await unheldForm("MSFT", 1000, 1);
+        await tid("add-limit-place-btn").click();
+        await assertPending(2);
+
+        reset13();
+        // No bar has started since placement; only the old quote is available.
+        customBars.NVDA = { "1D": [ohlc("2026-12-23T16:00:00Z", 174, 173)] };
+        quoteOverrides.NVDA = { last_time: "2026-12-23T11:00:00.000-05:00" };
+        await openWith({ route: "stock/NVDA" });
+        await heldForm("NVDA", 1000, 1);
+        assert.equal(await tid("limit-marketable").count(), 0);
+        await tid("limit-place-btn").click();
+        await assertPending();
+
+        // A refresh failure after a successful live load also prevents immediate fills.
+        reset13();
+        // Only bars from before placement, so the pending-order check has no new price data.
+        customBars.NVDA = { "1D": [ohlc("2026-12-23T16:00:00Z", 174, 173)] };
+        customBars.MSFT = { "1D": [ohlc("2026-12-23T16:00:00Z", 100, 99)] };
+        await openWith({ route: "stock/NVDA", controlTime: true });
+        await heldForm("NVDA", 1000, 1);
+        await tid("limit-marketable").waitFor();
+        quotesDown = true;
+        fallbackSnapshot = snapshot;
+        await page.clock.fastForward(60_000);
+        await waitFor(async () => (await tid("limit-marketable").count()) === 0);
+        await tid("limit-place-btn").click();
+        await assertPending();
+
+        // Same day's quotes outside regular hours, even if the feed still reports REG_MKT.
+        reset13();
+        // Only bars from before placement, so the pending-order check has no new price data.
+        customBars.NVDA = { "1D": [ohlc("2026-12-23T16:00:00Z", 174, 173)] };
+        customBars.MSFT = { "1D": [ohlc("2026-12-23T16:00:00Z", 100, 99)] };
+        await openWith({ route: "stock/NVDA" });
+        await heldForm("NVDA", 1000, 1);
+        await page.clock.setFixedTime(new Date("2026-12-23T21:05:00Z"));
+        await tid("limit-place-btn").click();
+        await assertPending();
+
+        // Feed reports a closed market during otherwise regular hours.
+        for (const symbol of KNOWN_QUOTES) {
+          quoteOverrides[symbol] = {
+            curmktstatus: "POST_MKT",
+            last_time: "2026-12-23T11:59:59.000-05:00",
+          };
+        }
+        await openWith();
+        await readyHome();
+        await unheldForm("MSFT", 1000, 1);
+        assert.equal(await tid("add-limit-marketable").count(), 0);
+        await tid("add-limit-place-btn").click();
+        await assertPending();
+      } finally { reset13(); }
+    });
+
+    await check("#13 huge numeric inputs are rejected with inline hints", async () => {
+      reset13();
+      try {
+        await openWith({ route: "stock/NVDA" });
+        for (const huge of ["1000000001", "1e308"]) {
+          await heldForm("NVDA", huge, huge);
+          assert.equal((await tid("limit-target-error").innerText()).trim(), "请输入不超过 1,000,000,000 的数值");
+          assert(await tid("limit-shares-error").isVisible());
+          assert(!(await page.locator("body").innerText()).includes("∞"), "Infinity displayed");
+          await tid("limit-place-btn").click();
+          await assertPending(0);
+          await noOverflow();
+          await page.getByRole("dialog").locator(".sheet-actions .btn-secondary").click();
+
+          await tid("add-pos-btn").click();
+          await tid("price-mode-market").click();
+          await tid("edit-shares-input").fill(huge);
+          await tid("edit-too-large").waitFor();
+          assert(await tid("edit-review-btn").isDisabled());
+          await page.getByRole("dialog").locator(".sheet-actions .btn-secondary").click();
+        }
+
+        await openWith({ lang: "en", theme: "dark" });
+        await readyHome();
+        await unheldForm("MSFT", "1e308", "2");
+        assert.equal((await tid("add-limit-target-error").innerText()).trim(), "Enter a value up to 1,000,000,000");
+        await tid("add-limit-place-btn").click();
+        await assertPending(0);
+        await tid("add-limit-target").fill("90");
+        await tid("add-limit-shares").fill("1e308");
+        assert(await tid("add-limit-shares-error").isVisible());
+        assert(!(await page.locator("body").innerText()).includes("∞"), "Infinity displayed");
+        await tid("price-mode-market").click();
+        await tid("add-stock-shares").fill("1e308");
+        await tid("add-stock-cost").fill("1000000001");
+        assert.equal((await tid("add-stock-shares-error").innerText()).trim(), "Enter a value up to 1,000,000,000");
+        assert.equal((await tid("add-stock-cost-error").innerText()).trim(), "Enter a value up to 1,000,000,000");
+        assert(await tid("add-stock-preview").isDisabled());
+        assert(!(await page.locator("body").innerText()).includes("∞"), "Infinity displayed");
+        await noOverflow();
+
+        // Chrome clears a numeric input whose value overflows to Infinity; confirmation stays blocked.
+        await tid("add-stock-shares").fill("1e309");
+        await tid("add-stock-shares").blur();
+        assert(await tid("add-stock-shares-error").isVisible());
+        assert(await tid("add-stock-preview").isDisabled());
+
+        // The boundary itself remains valid for one field.
+        await tid("price-mode-limit").click();
+        await tid("add-limit-target").fill("1");
+        await tid("add-limit-shares").fill("1000000000");
+        assert.equal(await tid("add-limit-shares-error").count(), 0);
+        await tid("add-limit-place-btn").click();
+        await waitFor(async () => ((await stored(ORDERS)) || []).length === 1);
+      } finally { reset13(); }
+    });
+
+    await check("#13 home orders pill and cancel buttons have tap targets of at least 44px", async () => {
+      reset13();
+      try {
+        await openWith({ orders: [order("a", "NVDA", 1, 1)] });
+        await readyHome();
+        const assertTap = async (id) => {
+          const loc = tid(id);
+          await loc.scrollIntoViewIfNeeded();
+          await settle();
+          const failures = await loc.evaluate(el => {
+            const r = el.getBoundingClientRect();
+            const x = r.left + r.width / 2;
+            const y = r.top + r.height / 2;
+            const failures = [];
+            for (const dx of [-21.5, 0, 21.5]) {
+              for (const dy of [-21.5, 0, 21.5]) {
+                const hit = document.elementFromPoint(x + dx, y + dy);
+                if (!hit || !(hit === el || el.contains(hit))) {
+                  failures.push({ dx, dy, hit: hit ? String(hit.className) : null, width: r.width, height: r.height });
+                }
+              }
+            }
+            return failures;
+          });
+          assert.deepEqual(failures, [], id + " tap target is smaller than 44px or obscured");
+        };
+        await assertTap("limit-orders-pill");
+        await tid("limit-orders-pill").click();
+        await tid("limit-orders-sheet").waitFor();
+        await assertTap("limit-order-cancel");
+        await tid("limit-orders-close").click();
+        await page.goto(origin + BASE + "stock/NVDA", { waitUntil: "networkidle" });
+        await tid("limit-pending-cancel").waitFor();
+        await assertTap("limit-pending-cancel");
+      } finally { reset13(); }
+    });
+
   }
 
 }
 
 
-await run(tests, ["zh-light.png","zh-dark.png","en-light.png","en-dark.png","add-stock-sheet-zh-light.png","add-stock-review-zh-light.png","add-stock-added-zh-light.png","add-stock-sheet-en-dark.png","add-stock-invalid-hint-zh-light.png","add-stock-invalid-hint-en-dark.png","limit-toggle-zh-light.png","limit-orders-sheet-zh-light.png","limit-detail-line-zh-light.png","limit-filled-toast-zh-light.png","limit-toggle-en-dark.png"]);
+await run(tests, ["zh-light.png","zh-dark.png","en-light.png","en-dark.png","add-stock-sheet-zh-light.png","add-stock-review-zh-light.png","add-stock-added-zh-light.png","add-stock-sheet-en-dark.png","add-stock-invalid-hint-zh-light.png","add-stock-invalid-hint-en-dark.png","limit-toggle-zh-light.png","limit-orders-sheet-zh-light.png","limit-detail-line-zh-light.png","limit-filled-toast-zh-light.png","limit-toggle-en-dark.png","limit-immediate-fill-zh-light.png","limit-immediate-fill-en-dark.png"]);

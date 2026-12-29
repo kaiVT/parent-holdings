@@ -3,7 +3,8 @@ import { COPY, type Locale } from "../data/i18n";
 import { formatMoney, formatShares } from "../lib/chartMath";
 import { lookupSymbol, type SymbolLookup } from "../lib/market";
 import { blockFollowupTaps } from "../lib/confirmGuard";
-import { LimitFields, LimitNote, PriceModeToggle, limitValid, type PriceMode } from "./LimitControls";
+import { LimitFields, LimitNote, LimitPricingContext, PriceModeToggle, limitValid, type PriceMode } from "./LimitControls";
+import { tooLargeInput, validInputStr } from "../lib/limitOrders";
 
 interface Props {
   open: boolean;
@@ -12,7 +13,7 @@ interface Props {
   onAdd: (symbol: string, shares: number, avgCost: number, name: string) => void;
   onClose: () => void;
   /** Places a simulated limit buy for a ticker that is not held. */
-  onPlaceLimit?: (symbol: string, targetPrice: number, shares: number, name: string) => void;
+  onPlaceLimit?: (symbol: string, targetPrice: number, shares: number, name: string, lookup?: SymbolLookup) => void;
 }
 
 type Step = "search" | "input" | "review";
@@ -36,6 +37,7 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
   const [targetStr, setTargetStr] = useState("");
   const [limitSharesStr, setLimitSharesStr] = useState("");
   const [limitTouched, setLimitTouched] = useState({ target: false, shares: false });
+  const priceAtPlacement = React.useContext(LimitPricingContext);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const heldRef = useRef(heldSymbols);
   heldRef.current = heldSymbols;
@@ -101,8 +103,8 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
 
   const shares = Number(sharesStr);
   const cost = Number(costStr);
-  const sharesOk = sharesStr.trim() !== "" && Number.isFinite(shares) && shares > 0;
-  const costOk = costStr.trim() !== "" && Number.isFinite(cost) && cost > 0;
+  const sharesOk = validInputStr(sharesStr);
+  const costOk = validInputStr(costStr);
   const price = picked?.last ?? 0;
   const totalCost = sharesOk && costOk ? shares * cost : 0;
   const marketValue = sharesOk ? shares * price : 0;
@@ -230,9 +232,10 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
                     setLimitSharesStr(v);
                     setLimitTouched((p) => ({ ...p, shares: true }));
                   }}
-                  targetHint={limitTouched.target && !(targetStr.trim() !== "" && Number(targetStr) > 0)}
-                  sharesHint={limitTouched.shares && !(limitSharesStr.trim() !== "" && Number(limitSharesStr) > 0)}
+                  targetHint={limitTouched.target && !validInputStr(targetStr)}
+                  sharesHint={limitTouched.shares && !validInputStr(limitSharesStr)}
                   idPrefix="add-limit"
+                  executionPrice={priceAtPlacement(picked.symbol, picked)}
                 />
                 <div className="sheet-actions">
                   <button type="button" className="btn-secondary" onClick={onClose}>
@@ -247,7 +250,7 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
                         return;
                       }
                       blockFollowupTaps();
-                      onPlaceLimit(picked.symbol, Number(targetStr), Number(limitSharesStr), picked.name);
+                      onPlaceLimit(picked.symbol, Number(targetStr), Number(limitSharesStr), picked.name, picked);
                       onClose();
                     }}
                     data-testid="add-limit-place-btn"
@@ -280,7 +283,7 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
               />
               {showSharesHint && (
                 <span className="field-error" id="add-stock-shares-error" data-testid="add-stock-shares-error">
-                  {t.addSharesHint}
+                  {tooLargeInput(sharesStr) ? t.inputTooLarge : t.addSharesHint}
                 </span>
               )}
             </label>
@@ -308,7 +311,7 @@ export const AddStockSheet: React.FC<Props> = ({ open, locale, heldSymbols, onAd
               </span>
               {showCostHint && (
                 <span className="field-error" id="add-stock-cost-error" data-testid="add-stock-cost-error">
-                  {t.addCostHint}
+                  {tooLargeInput(costStr) ? t.inputTooLarge : t.addCostHint}
                 </span>
               )}
             </label>

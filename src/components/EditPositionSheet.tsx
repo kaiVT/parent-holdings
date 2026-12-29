@@ -3,7 +3,8 @@ import type { BaseHolding } from "../data/holdings";
 import { COPY, type Locale } from "../data/i18n";
 import { formatMoney, formatShares } from "../lib/chartMath";
 import { blockFollowupTaps } from "../lib/confirmGuard";
-import { LimitFields, LimitNote, PriceModeToggle, limitValid, type PriceMode } from "./LimitControls";
+import { LimitFields, LimitNote, LimitPricingContext, PriceModeToggle, limitValid, type PriceMode } from "./LimitControls";
+import { tooLargeInput, validInputStr } from "../lib/limitOrders";
 
 export type EditMode = "add" | "reduce";
 
@@ -29,6 +30,7 @@ export const EditPositionSheet: React.FC<Props> = ({
   onClose,
   onPlaceLimit,
 }) => {
+  const priceAtPlacement = React.useContext(LimitPricingContext);
   const [sharesStr, setSharesStr] = useState("");
   const [priceStr, setPriceStr] = useState("");
   const [step, setStep] = useState<"input" | "review">("input");
@@ -59,13 +61,16 @@ export const EditPositionSheet: React.FC<Props> = ({
   const deltaShares = Number(sharesStr);
   const txPrice = Number(priceStr);
 
+  // Reducing an existing position must remain possible regardless of its size.
+  const editTooLarge = mode === "add" && (tooLargeInput(sharesStr) || tooLargeInput(priceStr));
   const canReview =
     sharesStr.trim() !== "" &&
     priceStr.trim() !== "" &&
     Number.isFinite(deltaShares) &&
     deltaShares > 0 &&
     Number.isFinite(txPrice) &&
-    txPrice > 0;
+    txPrice > 0 &&
+    !editTooLarge;
 
   // Shares are shown with at most 4 decimals, so typing the shown amount means "all of it".
   const isFullReduce =
@@ -86,6 +91,10 @@ export const EditPositionSheet: React.FC<Props> = ({
   }
 
   const handleReview = () => {
+    if (editTooLarge) {
+      setError(t.inputTooLarge);
+      return;
+    }
     if (!Number.isFinite(deltaShares) || deltaShares <= 0) {
       setError(t.errPositiveShares);
       return;
@@ -131,9 +140,10 @@ export const EditPositionSheet: React.FC<Props> = ({
                 setLimitSharesStr(v);
                 setLimitTouched((p) => ({ ...p, shares: true }));
               }}
-              targetHint={limitTouched.target && !(targetStr.trim() !== "" && Number(targetStr) > 0)}
-              sharesHint={limitTouched.shares && !(limitSharesStr.trim() !== "" && Number(limitSharesStr) > 0)}
+              targetHint={limitTouched.target && !validInputStr(targetStr)}
+              sharesHint={limitTouched.shares && !validInputStr(limitSharesStr)}
               idPrefix="limit"
+              executionPrice={priceAtPlacement(holding.symbol)}
             />
             <div className="sheet-actions">
               <button type="button" className="btn-secondary" onClick={onClose}>
@@ -197,6 +207,7 @@ export const EditPositionSheet: React.FC<Props> = ({
             </label>
 
             {error && <p className="field-error">{error}</p>}
+            {editTooLarge && <p className="field-error" data-testid="edit-too-large">{t.inputTooLarge}</p>}
 
             <div className="sheet-actions">
               <button type="button" className="btn-secondary" onClick={onClose}>

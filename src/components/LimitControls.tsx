@@ -2,6 +2,12 @@ import React from "react";
 import { COPY, type Locale } from "../data/i18n";
 import { formatMoney, formatShares } from "../lib/chartMath";
 import type { LimitFill, LimitOrder } from "../lib/storage";
+import type { SymbolLookup } from "../lib/market";
+import { MAX_INPUT, tooLargeInput, validInputStr } from "../lib/limitOrders";
+
+export const LimitPricingContext = React.createContext<
+  (symbol: string, lookup?: SymbolLookup) => number | null
+>(() => null);
 
 export type PriceMode = "market" | "limit";
 
@@ -47,12 +53,14 @@ export const LimitFields: React.FC<{
   targetHint: boolean;
   sharesHint: boolean;
   idPrefix: string;
-}> = ({ locale, targetStr, sharesStr, onTarget, onShares, targetHint, sharesHint, idPrefix }) => {
+  executionPrice?: number | null;
+}> = ({ locale, targetStr, sharesStr, onTarget, onShares, targetHint, sharesHint, idPrefix, executionPrice }) => {
   const t = COPY[locale];
   const target = Number(targetStr);
   const shares = Number(sharesStr);
-  const ok =
-    targetStr.trim() !== "" && target > 0 && sharesStr.trim() !== "" && shares > 0 && Number.isFinite(target) && Number.isFinite(shares);
+  const ok = limitValid(targetStr, sharesStr);
+  const immediate =
+    validInputStr(targetStr) && executionPrice != null && executionPrice > 0 && executionPrice <= target;
   return (
     <>
       <div className="limit-fields">
@@ -64,7 +72,7 @@ export const LimitFields: React.FC<{
               type="number"
               inputMode="decimal"
               step="any"
-              min="0"
+              min="0" max={MAX_INPUT}
               className="field-input add-dollar"
               value={targetStr}
               onChange={(e) => onTarget(e.target.value)}
@@ -75,7 +83,7 @@ export const LimitFields: React.FC<{
           </span>
           {targetHint && (
             <span className="field-error" data-testid={idPrefix + "-target-error"}>
-              {t.limitTargetHint}
+              {tooLargeInput(targetStr) ? t.inputTooLarge : t.limitTargetHint}
             </span>
           )}
         </label>
@@ -85,7 +93,7 @@ export const LimitFields: React.FC<{
             type="number"
             inputMode="decimal"
             step="any"
-            min="0"
+            min="0" max={MAX_INPUT}
             className="field-input"
             value={sharesStr}
             onChange={(e) => onShares(e.target.value)}
@@ -95,15 +103,22 @@ export const LimitFields: React.FC<{
           />
           {sharesHint && (
             <span className="field-error" data-testid={idPrefix + "-shares-error"}>
-              {t.addSharesHint}
+              {tooLargeInput(sharesStr) ? t.inputTooLarge : t.addSharesHint}
             </span>
           )}
         </label>
       </div>
       <div className="add-total">
         <span>{t.limitEstCost}</span>
-        <strong data-testid={idPrefix + "-est"}>{formatMoney(ok ? target * shares : 0)}</strong>
+        <strong data-testid={idPrefix + "-est"}>
+          {formatMoney(ok ? (immediate ? executionPrice! : target) * shares : 0)}
+        </strong>
       </div>
+      {immediate && (
+        <p className="limit-marketable" data-testid={idPrefix + "-marketable"}>
+          {t.limitMarketable(formatMoney(executionPrice!))}
+        </p>
+      )}
     </>
   );
 };
@@ -120,16 +135,7 @@ export const LimitNote: React.FC<{ locale: Locale }> = ({ locale }) => {
 };
 
 export function limitValid(targetStr: string, sharesStr: string): boolean {
-  const target = Number(targetStr);
-  const shares = Number(sharesStr);
-  return (
-    targetStr.trim() !== "" &&
-    sharesStr.trim() !== "" &&
-    Number.isFinite(target) &&
-    target > 0 &&
-    Number.isFinite(shares) &&
-    shares > 0
-  );
+  return validInputStr(targetStr) && validInputStr(sharesStr);
 }
 
 export const LimitOrdersSheet: React.FC<{

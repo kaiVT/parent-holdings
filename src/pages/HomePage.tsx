@@ -49,7 +49,7 @@ interface Props {
   limitOrders?: LimitOrder[];
   limitFills?: LimitFill[];
   limitPrices?: Record<string, number>;
-  onPlaceLimit?: (symbol: string, targetPrice: number, shares: number, name?: string) => void;
+  onPlaceLimit?: (symbol: string, targetPrice: number, shares: number, name?: string, lookup?: import("../lib/market").SymbolLookup) => void;
   onCancelLimit?: (id: string) => void;
 }
 
@@ -721,7 +721,7 @@ export const HomePage: React.FC<Props> = ({
         locale={locale}
         heldSymbols={new Set(positions.map((p) => p.symbol))}
         onAdd={(symbol, shares, avgCost, name) => onAddStock?.(symbol, shares, avgCost, name)}
-        onPlaceLimit={onPlaceLimit ? (symbol, target, shares, name) => onPlaceLimit(symbol, target, shares, name) : undefined}
+        onPlaceLimit={onPlaceLimit}
         onClose={() => setAddOpen(false)}
       />
       <LimitOrdersSheet

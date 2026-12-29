@@ -21,7 +21,8 @@ import {
   type PositionOverlayMap,
   type ThemePref,
 } from "./lib/storage";
-import { fetchLiveQuotes, fetchLowHistory, parseQuoteTime, shouldFill, type LiveQuoteLite } from "./lib/limitOrders";
+import { fetchLiveQuotes, fetchLowHistory, fillPrice, immediatePrice, parseQuoteTime, validInput, type LiveQuoteLite } from "./lib/limitOrders";
+import { LimitPricingContext } from "./components/LimitControls";
 import {
   fetchDailyCloses,
   fetchPortfolioBars,
@@ -34,6 +35,7 @@ import {
   type CnbcChartKey,
   type PriceBar,
   type Quote,
+  type SymbolLookup,
 } from "./lib/market";
 import { weekSession } from "./lib/chartMath";
 import { BASE_HOLDINGS } from "./data/holdings";
@@ -43,6 +45,23 @@ import { HomePage } from "./pages/HomePage";
 import { StockDetailPage } from "./pages/StockDetailPage";
 
 const BASE_SYMBOLS = new Set(BASE_HOLDINGS.map((h) => h.symbol));
+
+/** A stalled history request must not prevent checks against live quotes. */
+function deadline<T>(promise: Promise<T>, ms = 10_000): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => resolve(null), ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        window.clearTimeout(timer);
+        resolve(null);
+      }
+    );
+  });
+}
 
 export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>(() => loadLocale());
@@ -73,45 +92,136 @@ export const App: React.FC = () => {
   const positions = useMemo(() => applyOverlay(overlay), [overlay]);
   const activeSymbols = useMemo(() => positions.map((p) => p.symbol), [positions]);
 
-  const placeLimitOrder = useCallback((symbol: string, targetPrice: number, shares: number, name?: string) => {
-    if (!(targetPrice > 0) || !(shares > 0)) return;
-    setOrders((prev) => {
-      const next = [
-        ...prev,
-        {
-          id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-          symbol,
-          targetPrice,
-          shares,
-          placedAt: Date.now(),
-          ...(name ? { name } : {}),
-        },
-      ];
-      saveLimitOrders(next);
-      return next;
-    });
+  const marketRef = useRef({ quotes, isFallback });
+  marketRef.current = { quotes, isFallback };
+  const [quoteRefresh, setQuoteRefresh] = useState(0);
+
+  const priceAtPlacement = useCallback((symbol: string, lookup?: SymbolLookup): number | null => {
+    const market = marketRef.current;
+    if (market.isFallback || quoteFallback.current || !liveQuotesSeen.current) return null;
+    if (lookup) return immediatePrice(lookup, market.quotes);
+    const q = market.quotes[symbol];
+    return q && !q.noLastTrade ? immediatePrice(q, market.quotes) : null;
   }, []);
+
+  const recordLimitFills = useCallback((filled: Array<{ order: LimitOrder; price: number }>) => {
+    const done = new Set(filled.map((f) => f.order.id));
+    const remaining = ordersRef.current.filter((o) => !done.has(o.id));
+    let overlayNext = loadOverlay();
+    const notices: LimitFill[] = [];
+    const positionsNow = applyOverlay(overlayNext);
+    const sorted = [...filled].sort((a, b) => a.order.placedAt - b.order.placedAt);
+    for (const { order: o, price } of sorted) {
+      const existing = positionsNow.find((p) => p.symbol === o.symbol);
+      const prevEntry = overlayNext[o.symbol];
+      let quantity: number;
+      let averagePrice: number;
+      if (existing) {
+        quantity = existing.quantity + o.shares;
+        averagePrice = (existing.quantity * existing.averagePrice + o.shares * price) / quantity;
+      } else {
+        quantity = o.shares;
+        averagePrice = price;
+      }
+      const isBase = BASE_SYMBOLS.has(o.symbol);
+      overlayNext = {
+        ...overlayNext,
+        [o.symbol]: isBase
+          ? { ...(prevEntry || {}), quantity, averagePrice, removed: false }
+          : {
+              ...(prevEntry || {}),
+              quantity,
+              averagePrice,
+              removed: false,
+              added: true,
+              name: prevEntry?.name || o.name || o.symbol,
+            },
+      };
+      if (existing) {
+        existing.quantity = quantity;
+        existing.averagePrice = averagePrice;
+      } else {
+        positionsNow.push({
+          symbol: o.symbol,
+          name: o.name || o.symbol,
+          plainEn: o.name || o.symbol,
+          plainZh: o.name || o.symbol,
+          sleeve: "companies",
+          quantity,
+          averagePrice,
+        });
+      }
+      notices.push({
+        id: o.id,
+        symbol: o.symbol,
+        shares: o.shares,
+        price,
+        quantity,
+        averagePrice,
+        filledAt: Date.now(),
+      });
+    }
+    saveOverlay(overlayNext);
+    saveLimitOrders(remaining);
+    const nextFills = [...loadLimitFills(), ...notices];
+    saveLimitFills(nextFills);
+    ordersRef.current = remaining;
+    setOverlay(overlayNext);
+    setOrders(remaining);
+    setFills(nextFills);
+  }, []);
+
+  const placeLimitOrder = useCallback(
+    (symbol: string, targetPrice: number, shares: number, name?: string, lookup?: SymbolLookup) => {
+      if (!validInput(targetPrice) || !validInput(shares)) return;
+      const order: LimitOrder = {
+        id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        symbol,
+        targetPrice,
+        shares,
+        placedAt: Date.now(),
+        ...(name ? { name } : {}),
+      };
+      const currentPrice = priceAtPlacement(symbol, lookup);
+      if (currentPrice !== null && currentPrice <= order.targetPrice) {
+        recordLimitFills([{ order, price: currentPrice }]);
+        return;
+      }
+      const next = [...ordersRef.current, order];
+      saveLimitOrders(next);
+      ordersRef.current = next;
+      setOrders(next);
+    },
+    [priceAtPlacement, recordLimitFills]
+  );
 
   const cancelLimitOrder = useCallback((id: string) => {
-    setOrders((prev) => {
-      const next = prev.filter((o) => o.id !== id);
-      saveLimitOrders(next);
-      return next;
-    });
+    const next = ordersRef.current.filter((o) => o.id !== id);
+    saveLimitOrders(next);
+    ordersRef.current = next;
+    setOrders(next);
   }, []);
 
-  // Check pending limit orders whenever live quotes arrive (app open and each refresh).
+  // Check every pending order when the app opens and on each live quote refresh.
   const ordersKey = orders.map((o) => o.id).join(",");
   useEffect(() => {
-    if (!ordersKey || isFallback || Object.keys(quotes).length === 0) return;
+    if (!ordersKey || isFallback || quoteFallback.current || Object.keys(quotes).length === 0) return;
     let cancelled = false;
     (async () => {
       const pending = ordersRef.current;
       const symbols = Array.from(new Set(pending.map((o) => o.symbol)));
       const held = new Set(activeSymbols);
       const outside = symbols.filter((sym) => !held.has(sym) || !quotes[sym]);
-      const extra = outside.length ? await fetchLiveQuotes(outside) : {};
-      if (cancelled) return;
+      const extraPromise = outside.length ? deadline(fetchLiveQuotes(outside)) : Promise.resolve({} as Record<string, LiveQuoteLite>);
+      const historyPromise = Promise.all(
+        symbols.map(async (sym) => {
+          const earliest = Math.min(...pending.filter((o) => o.symbol === sym).map((o) => o.placedAt));
+          return [sym, await deadline(fetchLowHistory(sym, earliest))] as const;
+        })
+      );
+      const [extra, historyEntries] = await Promise.all([extraPromise, historyPromise]);
+      if (cancelled || quoteFallback.current) return;
+      const histories = new Map(historyEntries);
       if (extra) {
         setOrderQuotes((prev) => {
           const next = { ...prev };
@@ -119,94 +229,31 @@ export const App: React.FC = () => {
           return next;
         });
       }
-      const histories = new Map<string, Awaited<ReturnType<typeof fetchLowHistory>>>();
-      for (const sym of symbols) {
-        const earliest = Math.min(...pending.filter((o) => o.symbol === sym).map((o) => o.placedAt));
-        histories.set(sym, await fetchLowHistory(sym, earliest));
-        if (cancelled) return;
-      }
-      if (cancelled) return;
       // Re-read: an order cancelled while history loaded must not fill.
-      const current = ordersRef.current;
-      const filled: LimitOrder[] = [];
-      for (const o of current) {
+      const filled: Array<{ order: LimitOrder; price: number }> = [];
+      for (const o of ordersRef.current) {
         const heldQuote = quotes[o.symbol];
         const live: LiveQuoteLite | null = heldQuote
-          ? { last: heldQuote.last, lastTimeMs: parseQuoteTime(heldQuote.lastTime), dayLow: heldQuote.dayLow }
+          ? heldQuote.noLastTrade
+            ? null
+            : {
+                last: heldQuote.last,
+                lastTimeMs: parseQuoteTime(heldQuote.lastTime),
+                dayLow: heldQuote.dayLow,
+                dayOpen: heldQuote.dayOpen,
+              }
           : extra?.[o.symbol] || null;
         // History for a symbol is loaded from its earliest order; per-order filtering happens inside.
-        if (shouldFill(o, histories.get(o.symbol) || null, live)) filled.push(o);
+        const price = fillPrice(o, histories.get(o.symbol) || null, live);
+        if (price !== null) filled.push({ order: o, price });
       }
-      if (!filled.length) return;
-      const filledIds = new Set(filled.map((o) => o.id));
-      const remaining = current.filter((o) => !filledIds.has(o.id));
-      let overlayNext = loadOverlay();
-      const notices: LimitFill[] = [];
-      const positionsNow = applyOverlay(overlayNext);
-      for (const o of filled.sort((a, b) => a.placedAt - b.placedAt)) {
-        const existing = positionsNow.find((p) => p.symbol === o.symbol);
-        const prevEntry = overlayNext[o.symbol];
-        let quantity: number;
-        let averagePrice: number;
-        if (existing) {
-          quantity = existing.quantity + o.shares;
-          averagePrice = (existing.quantity * existing.averagePrice + o.shares * o.targetPrice) / quantity;
-        } else {
-          quantity = o.shares;
-          averagePrice = o.targetPrice;
-        }
-        const isBase = BASE_SYMBOLS.has(o.symbol);
-        overlayNext = {
-          ...overlayNext,
-          [o.symbol]: isBase
-            ? { ...(prevEntry || {}), quantity, averagePrice, removed: false }
-            : {
-                ...(prevEntry || {}),
-                quantity,
-                averagePrice,
-                removed: false,
-                added: true,
-                name: prevEntry?.name || o.name || o.symbol,
-              },
-        };
-        if (existing) {
-          existing.quantity = quantity;
-          existing.averagePrice = averagePrice;
-        } else {
-          positionsNow.push({
-            symbol: o.symbol,
-            name: o.name || o.symbol,
-            plainEn: o.name || o.symbol,
-            plainZh: o.name || o.symbol,
-            sleeve: "companies",
-            quantity,
-            averagePrice,
-          });
-        }
-        notices.push({
-          id: o.id,
-          symbol: o.symbol,
-          shares: o.shares,
-          price: o.targetPrice,
-          quantity,
-          averagePrice,
-          filledAt: Date.now(),
-        });
-      }
-      saveOverlay(overlayNext);
-      saveLimitOrders(remaining);
-      const nextFills = [...loadLimitFills(), ...notices];
-      saveLimitFills(nextFills);
-      ordersRef.current = remaining;
-      setOverlay(overlayNext);
-      setOrders(remaining);
-      setFills(nextFills);
+      if (filled.length) recordLimitFills(filled);
     })().catch(() => {});
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- ordersKey stands for the pending orders
-  }, [ordersKey, quotes, isFallback, activeSymbols]);
+  }, [ordersKey, quotes, isFallback, activeSymbols, quoteRefresh, recordLimitFills]);
 
   // A fill notice is shown once: it is cleared from storage as soon as it is displayed.
   useEffect(() => {
@@ -305,6 +352,7 @@ export const App: React.FC = () => {
             setQuotes(res.quotes);
             setUpdatedAt(res.fetchedAt);
             setIsFallback(false);
+            setQuoteRefresh((n) => n + 1);
           }
         }
       } catch {}
@@ -462,6 +510,7 @@ export const App: React.FC = () => {
 
   return (
     <BrowserRouter basename="/parent-holdings">
+      <LimitPricingContext.Provider value={priceAtPlacement}>
       <Routes>
         <Route
           path="/"
@@ -520,6 +569,7 @@ export const App: React.FC = () => {
         />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      </LimitPricingContext.Provider>
     </BrowserRouter>
   );
 };

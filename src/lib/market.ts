@@ -18,6 +18,9 @@ export interface Quote {
   extKind?: "pre" | "post";
   /** Regular-session day low, when the live feed provides it. */
   dayLow?: number;
+  dayOpen?: number;
+  /** The feed had no last trade, so last is only the previous close (display only). */
+  noLastTrade?: boolean;
 }
 
 export function stripExtended(quotes: Record<string, Quote>): Record<string, Quote> {
@@ -182,6 +185,9 @@ export async function fetchQuotes(
       };
       const dayLow = parseNum(q.low);
       if (Number.isFinite(dayLow) && dayLow > 0) quotes[sym].dayLow = dayLow;
+      const dayOpen = parseNum(q.open);
+      if (Number.isFinite(dayOpen) && dayOpen > 0) quotes[sym].dayOpen = dayOpen;
+      if (!(Number.isFinite(last) && last > 0)) quotes[sym].noLastTrade = true;
       const ext = q.ExtendedMktQuote;
       if (ext && typeof ext === "object") {
         const extPrice = parseNum(ext.last);
@@ -422,6 +428,9 @@ export interface SymbolLookup {
   name: string;
   exchange: string;
   last: number;
+  /** Present only for a live last trade; absent for cached snapshots and previous closes. */
+  lastTime?: string;
+  marketStatus?: string;
 }
 
 export type LookupResult =
@@ -460,6 +469,9 @@ export async function lookupSymbol(raw: string): Promise<LookupResult> {
         name: name === symbol ? "" : name,
         exchange: String(q.exchange || "").trim(),
         last: price,
+        ...(Number.isFinite(last) && last > 0
+          ? { lastTime: String(q.last_time || ""), marketStatus: String(q.curmktstatus || "") }
+          : {}),
       },
     };
   } catch {
