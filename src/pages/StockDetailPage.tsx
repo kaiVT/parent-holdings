@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { holdingName, type BaseHolding } from "../data/holdings";
-import { COPY, RANGES, type Locale, type RangeKey } from "../data/i18n";
+import { COPY, type Locale, type RangeKey } from "../data/i18n";
 import {
   buildSingleStockSeries,
   formatEtTimestamp,
@@ -24,8 +24,10 @@ import {
 import { barsMatchSession, expectedSessionDate } from "../lib/session";
 import { buildSingleStockSeries1DExtended } from "../lib/chartMath";
 import { useExtendedView } from "../lib/extendedView";
+import { useValueFlash } from "../lib/useValueFlash";
 import { formatClockEt } from "../lib/session";
 import { InteractiveChart } from "../components/InteractiveChart";
+import { RangeTabs } from "../components/RangeTabs";
 import { EditPositionSheet, type EditMode } from "../components/EditPositionSheet";
 import { ThemeSheet } from "../components/ThemeSheet";
 import { LimitFillBanner } from "../components/LimitControls";
@@ -177,6 +179,9 @@ export const StockDetailPage: React.FC<Props> = ({
   }, [range, sym, holding, quote, loaded, dailyCloses, ext, ms]);
 
 
+  const liveForFlash = holding ? (ext.showExtended ? ext.latest[sym] ?? (quote?.last ?? holding.averagePrice) : (quote?.last ?? holding.averagePrice)) : 0;
+  const detailPriceFlash = useValueFlash(liveForFlash, !scrubPoint && Boolean(holding && quote));
+
   if (!holding) {
     return (
       <div className="page-shell">
@@ -323,7 +328,10 @@ export const StockDetailPage: React.FC<Props> = ({
       <header className="detail-header">
         <div className="eyebrow">{holding.symbol}</div>
         <h1 className="detail-name">{holdingName(holding, locale)}</h1>
-        <div className="big-value" data-testid="stock-price">
+        <div
+          className={`big-value ph-tick-hero${detailPriceFlash ? ` ph-tick-${detailPriceFlash}` : ""}`}
+          data-testid="stock-price"
+        >
           {formatMoney(displayPrice)}
         </div>
 
@@ -402,24 +410,16 @@ export const StockDetailPage: React.FC<Props> = ({
           locale={locale}
           loading={loading}
           showLiveDot={marketOpen && ms.phase === "regular"}
+          animationKey={sym}
           onScrub={setScrubPoint}
         />
 
-        <div className="range-bar" role="tablist" aria-label="Stock chart range">
-          {RANGES.map((r) => (
-            <button
-              key={r}
-              type="button"
-              role="tab"
-              aria-selected={r === range}
-              data-range-btn={r}
-              className={`range-btn ${r === range ? "active" : ""}`}
-              onClick={() => setRange(r)}
-            >
-              <span>{r}</span>
-            </button>
-          ))}
-        </div>
+        <RangeTabs
+          range={range}
+          onChange={setRange}
+          variant="detail"
+          ariaLabel="Stock chart range"
+        />
       </section>
 
       <section className="position-card">
