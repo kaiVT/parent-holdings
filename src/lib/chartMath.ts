@@ -27,6 +27,12 @@ export interface ChartSeries {
   closeFrac?: number;
   closeMin?: number;
   axisEndMin?: number;
+  /** True when 1D renders today's live pre-market session starting at 4:00 AM ET. */
+  isPreMarket?: boolean;
+  /** x fraction of the 9:30 AM ET regular open divider (pre-market 1D axis). */
+  openFrac?: number;
+  /** x fraction of the 4:00 PM ET regular close tick (pre-market 1D axis). */
+  closeTickFrac?: number;
 }
 
 export interface Extended1D {
@@ -35,6 +41,12 @@ export interface Extended1D {
   /** Last moment drawn: now during after-hours, the end of after-hours at night / weekends. */
   drawUntilMs: number;
   /** Latest price per symbol (extended price, or its most recent valid price). */
+  latest: Record<string, number>;
+}
+
+export interface PreMarket1D {
+  todayKey: string;
+  nowMs: number;
   latest: Record<string, number>;
 }
 
@@ -935,5 +947,108 @@ export function buildPortfolioSeries1DExtended(
     closeFrac,
     closeMin: ext.closeMin,
     axisEndMin: ext.extEndMin,
+  };
+}
+
+/**
+ * Robinhood-style 1D pre-market series: starts at 4:00 AM ET on the left against yesterday's
+ * official close baseline, draws today's live pre-market curve up to `nowMs`, and leaves future
+ * regular/after-hours space (9:30 AM -> 4:00 PM -> 8:00 PM ET) empty on the right.
+ */
+export function buildPortfolioSeries1DPreMarket(
+  positions: BaseHolding[],
+  quotes: Record<string, Quote>,
+  barsBySymbol: Record<string, PriceBar[]>,
+  pre: PreMarket1D
+): ChartSeries {
+  const PRE_START_MIN = 4 * 60;
+  const EXT_END_MIN = 20 * 60;
+  const [y, m, d] = pre.todayKey.split("-").map(Number);
+  const preStartMs = etWallClockToEpoch(y, m, d, 4, 0);
+  const openMs = etWallClockToEpoch(y, m, d, 9, 30);
+  const closeMs = etWallClockToEpoch(y, m, d, 16, 0);
+  const extEndMs = etWallClockToEpoch(y, m, d, 20, 0);
+  const totalSpan = extEndMs - preStartMs;
+  const xOf = (t: number) => clamp((t - preStartMs) / totalSpan, 0, 1);
+
+  const openFrac = (openMs - preStartMs) / totalSpan;
+  const closeTickFrac = (closeMs - preStartMs) / totalSpan;
+
+  let baseline = 0;
+  let latestTotal = 0;
+  const closePriceOf = (sym: string, avg: number) => {
+    const q = quotes[sym];
+    return q && Number.isFinite(q.last) && q.last > 0 ? q.last : avg;
+  };
+  for (const pos of positions) {
+    const close = closePriceOf(pos.symbol, pos.averagePrice);
+    const live = pre.latest[pos.symbol];
+    baseline += pos.quantity * close;
+    latestTotal += pos.quantity * (Number.isFinite(live) && live > 0 ? live : close);
+  }
+
+  const until = clamp(pre.nowMs, preStartMs, openMs);
+  const bySym: Record<string, PriceBar[]> = {};
+  const timeSet = new Set<number>();
+  let symbolsWithBars = 0;
+  for (const pos of positions) {
+    const bars = (barsBySymbol[pos.symbol] || []).filter((b) => {
+      const p = getEtParts(b.t);
+      return p.dateKey === pre.todayKey && b.t >= preStartMs && b.t <= until && p.minutesOfDay >= PRE_START_MIN && p.minutesOfDay <= RTH_OPEN_MIN;
+    });
+    bySym[pos.symbol] = bars;
+    if (bars.length > 0) symbolsWithBars++;
+    for (const b of bars) timeSet.add(b.t);
+  }
+
+  const points: ChartPoint[] = [{ t: preStartMs, value: baseline, xFrac: 0 }];
+  const enoughBars = symbolsWithBars >= Math.max(1, Math.ceil(positions.length * 0.6));
+  const times = enoughBars ? Array.from(timeSet).sort((a, b) => a - b) : [];
+  const ptr: Record<string, number> = {};
+  for (const pos of positions) ptr[pos.symbol] = -1;
+  for (const t of times) {
+    let total = 0;
+    for (const pos of positions) {
+      const bars = bySym[pos.symbol];
+      let idx = ptr[pos.symbol];
+      while (idx + 1 < bars.length && bars[idx + 1].t <= t) idx++;
+      ptr[pos.symbol] = idx;
+      const close = closePriceOf(pos.symbol, pos.averagePrice);
+      const price = idx >= 0 && bars[idx].close > 0 ? bars[idx].close : close;
+      total += pos.quantity * price;
+    }
+    if (t <= preStartMs + 30_000) {
+      points[0] = { t: preStartMs, value: total, xFrac: 0 };
+    } else {
+      points.push({ t, value: total, xFrac: xOf(t) });
+    }
+  }
+
+  const lastT = points[points.length - 1].t;
+  const finalT = Math.max(lastT, until);
+  if (points.length > 1 && Math.abs(lastT - finalT) < 30_000) {
+    points[points.length - 1] = { t: finalT, value: latestTotal, xFrac: xOf(finalT) };
+  } else {
+    points.push({ t: finalT, value: latestTotal, xFrac: xOf(finalT) });
+  }
+
+  const change = latestTotal - baseline;
+  const changePct = baseline > 0 ? (change / baseline) * 100 : 0;
+
+  return {
+    points,
+    baseline,
+    currentValue: latestTotal,
+    change,
+    changePct,
+    isUp: change >= 0,
+    isIntradayProportional: true,
+    staleGap: false,
+    historyAsOf: lastT,
+    isPreMarket: true,
+    openFrac,
+    closeTickFrac,
+    closeMin: RTH_CLOSE_MIN,
+    axisEndMin: EXT_END_MIN,
   };
 }

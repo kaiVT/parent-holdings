@@ -13,7 +13,7 @@ import {
   type ChartPoint,
 } from "../lib/chartMath";
 import { isUsMarketRegularHours, type PriceBar, type Quote } from "../lib/market";
-import { buildPortfolioSeries1DExtended } from "../lib/chartMath";
+import { buildPortfolioSeries1DExtended, buildPortfolioSeries1DPreMarket } from "../lib/chartMath";
 import { useExtendedView } from "../lib/extendedView";
 import { useValueFlash } from "../lib/useValueFlash";
 import { buildBenchmarkOverlay, type BenchmarkPref } from "../lib/benchmark";
@@ -206,8 +206,18 @@ export const HomePage: React.FC<Props> = ({
   const ext = useExtendedView(positions, quotes, bars1D, isFallback);
   const ms = ext.state;
 
+  const preMarket1DActive = range === "1D" && ext.extIsPre && ext.showExtended;
+
   const series = useMemo(() => {
-    if (Object.keys(quotes).length === 0 || !barsForRange) return null;
+    if (Object.keys(quotes).length === 0) return null;
+    if (preMarket1DActive) {
+      return buildPortfolioSeries1DPreMarket(positions, quotes, barsForRange ?? {}, {
+        todayKey: ms.todayKey,
+        nowMs: ms.nowMs,
+        latest: ext.latest,
+      });
+    }
+    if (!barsForRange) return null;
     if (range === "1W" && !dailyCloses) return null;
     if (range === "1D" && ext.showAfterHoursChart) {
       return buildPortfolioSeries1DExtended(positions, quotes, barsForRange, {
@@ -221,7 +231,7 @@ export const HomePage: React.FC<Props> = ({
     // Early-close day: label the 1D axis with the real close.
     if (range === "1D" && ms.closeMin !== 960) return { ...base, closeMin: ms.closeMin };
     return base;
-  }, [range, positions, quotes, barsForRange, dailyCloses, ext, ms]);
+  }, [range, preMarket1DActive, positions, quotes, barsForRange, dailyCloses, ext, ms]);
 
   const benchmarkOverlay = useMemo(() => {
     if (benchmark === "none" || !series) return null;
@@ -245,22 +255,30 @@ export const HomePage: React.FC<Props> = ({
     : series
     ? series.currentValue
     : liveTotal;
-  // Line 1 is the regular session (1D) or the period measured to the close (1W+), never the extended move.
-  // 1D comes from the quotes alone, so it is right as soon as quotes arrive, whatever the chart is doing.
+  // During pre-market 1D, headline Line 1 matches the live green/red curve (pre-market move vs yesterday's close),
+  // and Line 2 shows yesterday's regular session context calmly below.
   const quoteDayChange = ext.closeTotal - ext.prevTotal;
+  const extChange = ext.latestTotal - ext.closeTotal;
+  const extPct = ext.closeTotal > 0 ? (extChange / ext.closeTotal) * 100 : 0;
+  const extUp = extChange >= 0;
+
   const baseline =
     series?.baseline ?? (range === "1D" && hasQuotes && ext.prevTotal > 0 ? ext.prevTotal : displayValue);
   const closeBasedChange =
     range === "1D" ? ext.closeTotal - (series?.baseline ?? ext.prevTotal) : (series ? series.currentValue - series.baseline : 0);
   const displayChange = scrubPoint
     ? scrubPoint.value - baseline
+    : preMarket1DActive
+    ? extChange
     : range === "1D" && !series
     ? quoteDayChange
     : !series
     ? displayValue - baseline
     : closeBasedChange;
   const pctBase =
-    !scrubPoint && range === "1D" && !series && ext.prevTotal > 0
+    !scrubPoint && preMarket1DActive && ext.closeTotal > 0
+      ? ext.closeTotal
+      : !scrubPoint && range === "1D" && !series && ext.prevTotal > 0
       ? ext.prevTotal
       : !scrubPoint && range !== "1D" && series
       ? series.baseline
@@ -274,6 +292,8 @@ export const HomePage: React.FC<Props> = ({
   const sessionIsToday = ms.sessionDate === ms.todayKey;
   const line1Label = scrubPoint
     ? periodLabel
+    : preMarket1DActive
+    ? t.preMarket
     : range === "1D"
     ? sessionIsToday
       ? t.rangeLabels["1D"]
@@ -281,14 +301,14 @@ export const HomePage: React.FC<Props> = ({
     : ext.showExtended
     ? `${t.rangeLabels[range]} · ${t.toClose}`
     : t.rangeLabels[range];
-  const extChange = ext.latestTotal - ext.closeTotal;
-  const extPct = ext.closeTotal > 0 ? (extChange / ext.closeTotal) * 100 : 0;
-  const extUp = extChange >= 0;
+  const lastSessionPct = ext.prevTotal > 0 ? (quoteDayChange / ext.prevTotal) * 100 : 0;
+  const lastSessionUp = quoteDayChange >= 0;
   const isUp = displayChange >= 0;
 
 
   const enrichedHoldings = useMemo(() => {
     const totalEq = liveTotal > 0 ? liveTotal : 1;
+    const usePreMarketDelta = ext.extIsPre && ext.showExtended;
     return positions.map((h) => {
       const quote = quotes[h.symbol];
       const close = quote?.last ?? h.averagePrice;
@@ -296,9 +316,21 @@ export const HomePage: React.FC<Props> = ({
       const prev = quote?.previousClose ?? close;
       const equity = h.quantity * last;
       const cost = h.quantity * h.averagePrice;
-      const perShareToday = quote ? quote.change : close - prev;
+      const perShareToday = usePreMarketDelta
+        ? last - close
+        : quote
+        ? quote.change
+        : close - prev;
       const todayDollar = h.quantity * perShareToday;
-      const todayPct = quote ? quote.changePct : prev > 0 ? ((close - prev) / prev) * 100 : 0;
+      const todayPct = usePreMarketDelta
+        ? close > 0
+          ? ((last - close) / close) * 100
+          : 0
+        : quote
+        ? quote.changePct
+        : prev > 0
+        ? ((close - prev) / prev) * 100
+        : 0;
       const totalDollar = equity - cost;
       const totalPct = cost > 0 ? (totalDollar / cost) * 100 : 0;
       const weightPct = (equity / totalEq) * 100;
@@ -597,19 +629,39 @@ export const HomePage: React.FC<Props> = ({
             </div>
             {ext.showExtended && (
               <div className="change-row-v2 change-row-ext" data-testid="headline-extended">
-                <span className={`change-main-v2 ${extUp ? "up" : "down"}`}>
-                  <svg className="tri-icon" viewBox="0 0 10 8" aria-hidden="true">
-                    {extUp ? (
-                      <path d="M5 0.5L9.5 7.5H0.5L5 0.5Z" fill="currentColor" />
-                    ) : (
-                      <path d="M5 7.5L0.5 0.5H9.5L5 7.5Z" fill="currentColor" />
-                    )}
-                  </svg>
-                  <span>
-                    {formatSignedMoney(extChange)} ({formatSignedPct(extPct)})
-                  </span>
-                </span>
-                <span className="change-period-v2">{ext.extIsPre ? t.preMarket : t.afterHours}</span>
+                {preMarket1DActive && !scrubPoint ? (
+                  <>
+                    <span className={`change-main-v2 ${lastSessionUp ? "up" : "down"}`}>
+                      <svg className="tri-icon" viewBox="0 0 10 8" aria-hidden="true">
+                        {lastSessionUp ? (
+                          <path d="M5 0.5L9.5 7.5H0.5L5 0.5Z" fill="currentColor" />
+                        ) : (
+                          <path d="M5 7.5L0.5 0.5H9.5L5 7.5Z" fill="currentColor" />
+                        )}
+                      </svg>
+                      <span>
+                        {formatSignedMoney(quoteDayChange)} ({formatSignedPct(lastSessionPct)})
+                      </span>
+                    </span>
+                    <span className="change-period-v2">{t.lastSession}</span>
+                  </>
+                ) : (
+                  <>
+                    <span className={`change-main-v2 ${extUp ? "up" : "down"}`}>
+                      <svg className="tri-icon" viewBox="0 0 10 8" aria-hidden="true">
+                        {extUp ? (
+                          <path d="M5 0.5L9.5 7.5H0.5L5 0.5Z" fill="currentColor" />
+                        ) : (
+                          <path d="M5 7.5L0.5 0.5H9.5L5 7.5Z" fill="currentColor" />
+                        )}
+                      </svg>
+                      <span>
+                        {formatSignedMoney(extChange)} ({formatSignedPct(extPct)})
+                      </span>
+                    </span>
+                    <span className="change-period-v2">{ext.extIsPre ? t.preMarket : t.afterHours}</span>
+                  </>
+                )}
               </div>
             )}
             {benchmarkOverlay && !scrubPoint && (
@@ -666,7 +718,7 @@ export const HomePage: React.FC<Props> = ({
           locale={locale}
           loading={rangeLoading}
           compact
-          showLiveDot={marketOpen && ms.phase === "regular"}
+          showLiveDot={(marketOpen && ms.phase === "regular") || preMarket1DActive}
           benchmark={benchmarkOverlay}
           onScrub={setScrubPoint}
         />
@@ -795,7 +847,7 @@ export const HomePage: React.FC<Props> = ({
                     <div className="holding-sym-v2">{item.holding.symbol}</div>
                     <div className="holding-meta-v2">
                       {metric === "equity"
-                        ? `${formatShares(item.holding.quantity)} ${t.sharesUnit} · ${formatWeight(item.weightPct, 1)}`
+                        ? `${t.sharesWithUnit(formatShares(item.holding.quantity))} · ${formatWeight(item.weightPct, 1)}`
                         : `${formatMoney(item.equity)} · ${formatWeight(item.weightPct, 1)}`}
                     </div>
                   </div>

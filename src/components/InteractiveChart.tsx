@@ -233,7 +233,9 @@ export const InteractiveChart: React.FC<Props> = ({
         .join(" ");
   const extPath = hasExt ? toLine(extCoords) : "";
   const dividerX = hasExt ? toX(series.closeFrac ?? coords[extStart].point.xFrac) : 0;
-  const extendedAxis = range === "1D" && series.axisEndMin !== undefined;
+  const isPreMarket = range === "1D" && Boolean(series.isPreMarket);
+  const openDividerX = isPreMarket ? toX(series.openFrac ?? 0.34375) : 0;
+  const extendedAxis = range === "1D" && !isPreMarket && series.axisEndMin !== undefined;
 
   const lastCoord = coords[coords.length - 1];
   const baselineY = toY(series.baseline);
@@ -337,6 +339,18 @@ export const InteractiveChart: React.FC<Props> = ({
               vectorEffect="non-scaling-stroke"
             />
           )}
+          {isPreMarket && (
+            <line
+              x1={openDividerX.toFixed(2)}
+              y1="0"
+              x2={openDividerX.toFixed(2)}
+              y2={vbH}
+              className="chart-session-divider"
+              strokeDasharray="3 3"
+              strokeWidth="1"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
           <path
             d={linePath}
             fill="none"
@@ -423,7 +437,28 @@ export const InteractiveChart: React.FC<Props> = ({
         )}
       </div>
 
-      {range === "1D" && extendedAxis ? (
+      {range === "1D" && isPreMarket ? (
+        <div className="chart-axis chart-axis-ticks chart-axis-extended" data-testid="chart-axis-1d">
+          <span style={{ left: 0 }}>{formatMinuteOfDay(240, locale)}</span>
+          <span
+            style={{
+              left: `${((series.openFrac ?? 0.34375) * 100).toFixed(2)}%`,
+              transform: "translateX(-50%)",
+            }}
+          >
+            {formatMinuteOfDay(570, locale)}
+          </span>
+          <span
+            style={{
+              left: `${((series.closeTickFrac ?? 0.75) * 100).toFixed(2)}%`,
+              transform: "translateX(-50%)",
+            }}
+          >
+            {formatMinuteOfDay(960, locale)}
+          </span>
+          <span style={{ right: 0 }}>{formatMinuteOfDay(1200, locale)}</span>
+        </div>
+      ) : range === "1D" && extendedAxis ? (
         <div className="chart-axis chart-axis-ticks chart-axis-extended" data-testid="chart-axis-1d">
           <span style={{ left: 0 }}>{t.axisOpen}</span>
           <span
