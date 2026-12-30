@@ -61,7 +61,9 @@ export function buildBenchmarkOverlay(
   const startT = series.points[0].t;
   let benchBaseline = 0;
 
-  if (range === "1D" && quote && quote.previousClose > 0) {
+  if (range === "1D" && series.isPreMarket && quote && quote.last > 0) {
+    benchBaseline = quote.last;
+  } else if (range === "1D" && quote && quote.previousClose > 0) {
     benchBaseline = quote.previousClose;
   } else if (range === "1W" && dailyCloses && dailyCloses.length > 0) {
     const dcSorted = [...dailyCloses].filter((b) => b.close > 0).sort((a, b) => a.t - b.t);
@@ -82,7 +84,7 @@ export function buildBenchmarkOverlay(
     while (idx + 1 < sorted.length && sorted[idx + 1].t <= pt.t) {
       idx++;
     }
-    const benchPrice = sorted[idx].close;
+    const benchPrice = sorted[idx].t <= pt.t ? sorted[idx].close : benchBaseline;
     const ret = (benchPrice - benchBaseline) / benchBaseline;
     points.push({
       t: pt.t,
@@ -94,9 +96,13 @@ export function buildBenchmarkOverlay(
 
   // Anchor the final point to the live quote when available so headline delta matches accurately.
   const finalPrice =
-    range === "1D" && quote && quote.last > 0
-      ? quote.last
-      : quote && quote.last > 0 && range !== "1D"
+    range === "1D" && series.isPreMarket && quote
+      ? quote.extPrice && quote.extPrice > 0
+        ? quote.extPrice
+        : quote.last > 0
+        ? quote.last
+        : sorted[sorted.length - 1].close
+      : quote && quote.last > 0
       ? quote.last
       : sorted[sorted.length - 1].close;
   const finalRet = (finalPrice - benchBaseline) / benchBaseline;

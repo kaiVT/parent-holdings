@@ -148,7 +148,7 @@ export const COPY = {
       lastPrice: "Last price",
       percentChange: "Percent change",
       equity: "Your equity",
-      todayReturn: "Today’s return",
+      todayReturn: "Today's return",
       totalReturn: "Total return",
       totalPercentChange: "Total percent change",
     } as Record<MetricKey, string>,
