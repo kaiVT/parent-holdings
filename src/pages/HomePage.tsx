@@ -27,6 +27,7 @@ import { DisplaySheet } from "../components/DisplaySheet";
 import { ThemeSheet } from "../components/ThemeSheet";
 import { AddStockSheet } from "../components/AddStockSheet";
 import { LimitFillBanner, LimitOrdersSheet } from "../components/LimitControls";
+import { RollingNumber } from "../components/RollingNumber";
 import type { LimitFill, LimitOrder } from "../lib/storage";
 
 interface Props {
@@ -606,7 +607,11 @@ export const HomePage: React.FC<Props> = ({
               className={`big-value-v2 ph-tick-hero${heroFlash ? ` ph-tick-${heroFlash}` : ""}`}
               data-testid="headline-equity"
             >
-              {hasQuotes || series ? formatMoney(displayValue) : "—"}
+              {hasQuotes || series ? (
+                <RollingNumber value={formatMoney(displayValue)} animate={!scrubPoint} />
+              ) : (
+                "—"
+              )}
             </div>
             <div className="change-row-v2" data-testid="headline-change">
               <span className={`change-main-v2 ${isUp ? "up" : "down"}`}>

@@ -2278,4 +2278,77 @@ input {
   margin-top: 1px;
 }
 
+/* Tabular odometer rolling numbers + Liquid Glass tactile polish (anti-ai-ui-craft) */
+.ph-roll {
+  display: inline-flex;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.08;
+}
+
+.ph-roll-sep {
+  display: inline-block;
+  line-height: 1.08;
+}
+
+.ph-roll-col {
+  display: inline-block;
+  height: 1.08em;
+  overflow: hidden;
+  vertical-align: baseline;
+}
+
+.ph-roll-strip {
+  display: flex;
+  flex-direction: column;
+  transition: transform 0.44s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.ph-roll-digit {
+  display: block;
+  height: 1.08em;
+  line-height: 1.08em;
+  text-align: center;
+}
+
+/* Refined ambient elevation + spring press feel on key cards & pill controls */
+.conc-card,
+.movers-strip-v2 {
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);
+}
+
+:root[data-theme="dark"] .conc-card,
+:root[data-theme="dark"] .movers-strip-v2 {
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
+}
+
+.icon-action-btn,
+.locale-capsule,
+.benchmark-pill,
+.range-pill,
+.mover-cell {
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease, color 0.18s ease;
+}
+
+.icon-action-btn:active,
+.locale-capsule:active,
+.benchmark-pill:active,
+.range-pill:active,
+.mover-cell:active {
+  transform: scale(0.95);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ph-roll-strip,
+  .icon-action-btn,
+  .locale-capsule,
+  .benchmark-pill,
+  .range-pill,
+  .mover-cell {
+    transition: none !important;
+  }
+}
+
+
 
