@@ -31,6 +31,7 @@ import { RangeTabs } from "../components/RangeTabs";
 import { EditPositionSheet, type EditMode } from "../components/EditPositionSheet";
 import { ThemeSheet } from "../components/ThemeSheet";
 import { LimitFillBanner } from "../components/LimitControls";
+import { RollingNumber } from "../components/RollingNumber";
 import type { LimitFill, LimitOrder } from "../lib/storage";
 import type { ThemePref } from "../lib/storage";
 
@@ -355,7 +356,7 @@ export const StockDetailPage: React.FC<Props> = ({
           className={`big-value ph-tick-hero${detailPriceFlash ? ` ph-tick-${detailPriceFlash}` : ""}`}
           data-testid="stock-price"
         >
-          {formatMoney(displayPrice)}
+          <RollingNumber value={formatMoney(displayPrice)} animate={!scrubPoint} />
         </div>
 
         <div className="detail-change-wrap">
