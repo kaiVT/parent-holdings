@@ -1,45 +1,45 @@
 {
-  "fetchedAt": "2026-12-31T20:16:55.453Z",
+  "fetchedAt": "2027-01-01T01:28:27.901Z",
   "quotes": {
     "APP": {
       "symbol": "APP",
-      "last": 494.07,
+      "last": 493.24,
       "previousClose": 495.14,
-      "change": -1.07,
-      "changePct": -0.22,
-      "lastTime": "2026-12-31T15:16:52.077-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -1.9,
+      "changePct": -0.38,
+      "lastTime": "2026-12-31T16:00:00.000-0500",
+      "lastTimeDate": "4:00 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "ASTS": {
       "symbol": "ASTS",
-      "last": 24.68,
+      "last": 24.83,
       "previousClose": 25.19,
-      "change": -0.51,
-      "changePct": -2.02,
-      "lastTime": "2026-12-31T15:16:52.316-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -0.36,
+      "changePct": -1.43,
+      "lastTime": "2026-12-31T16:00:00.000-0500",
+      "lastTimeDate": "4:00 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "AVGO": {
       "symbol": "AVGO",
-      "last": 388.55,
+      "last": 386.85,
       "previousClose": 393.69,
-      "change": -5.14,
-      "changePct": -1.31,
-      "lastTime": "2026-12-31T15:16:52.989-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -6.84,
+      "changePct": -1.74,
+      "lastTime": "2026-12-31T16:00:00.000-0500",
+      "lastTimeDate": "4:00 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "BMNR": {
       "symbol": "BMNR",
-      "last": 12.56,
+      "last": 12.71,
       "previousClose": 12.55,
-      "change": 0.01,
-      "changePct": 0.08,
-      "lastTime": "2026-12-31T15:16:50.736-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": 0.16,
+      "changePct": 1.27,
+      "lastTime": "2026-12-31T16:10:00.000-0500",
+      "lastTimeDate": "4:10 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "CRCL": {
       "symbol": "CRCL",
@@ -47,239 +47,239 @@
       "previousClose": 43.38,
       "change": 0.51,
       "changePct": 1.18,
-      "lastTime": "2026-12-31T15:16:53.092-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "lastTime": "2026-12-31T16:10:00.000-0500",
+      "lastTimeDate": "4:10 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "CRDO": {
       "symbol": "CRDO",
-      "last": 87.7,
+      "last": 87.68,
       "previousClose": 88.23,
-      "change": -0.53,
-      "changePct": -0.6,
-      "lastTime": "2026-12-31T15:16:50.620-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -0.55,
+      "changePct": -0.62,
+      "lastTime": "2026-12-31T16:00:00.000-0500",
+      "lastTimeDate": "4:00 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "CRWV": {
       "symbol": "CRWV",
-      "last": 51.81,
+      "last": 51.57,
       "previousClose": 53.82,
-      "change": -2.01,
-      "changePct": -3.73,
-      "lastTime": "2026-12-31T15:16:50.098-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -2.25,
+      "changePct": -4.18,
+      "lastTime": "2026-12-31T16:00:00.000-0500",
+      "lastTimeDate": "4:00 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "DRAM": {
       "symbol": "DRAM",
-      "last": 37.27,
+      "last": 37.32,
       "previousClose": 37.69,
-      "change": -0.42,
-      "changePct": -1.13,
-      "lastTime": "2026-12-31T15:16:51.854-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -0.37,
+      "changePct": -0.98,
+      "lastTime": "2026-12-31T16:10:00.000-0500",
+      "lastTimeDate": "4:10 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "FIG": {
       "symbol": "FIG",
-      "last": 13.67,
+      "last": 13.69,
       "previousClose": 13.89,
-      "change": -0.23,
-      "changePct": -1.62,
-      "lastTime": "2026-12-31T15:16:43.217-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -0.2,
+      "changePct": -1.44,
+      "lastTime": "2026-12-31T16:10:00.000-0500",
+      "lastTimeDate": "4:10 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "GEMI": {
       "symbol": "GEMI",
-      "last": 1.66,
+      "last": 1.63,
       "previousClose": 1.58,
-      "change": 0.07,
-      "changePct": 4.75,
-      "lastTime": "2026-12-31T15:16:42.760-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": 0.05,
+      "changePct": 3.16,
+      "lastTime": "2026-12-31T16:00:00.000-0500",
+      "lastTimeDate": "4:00 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "GOOG": {
       "symbol": "GOOG",
-      "last": 276.95,
+      "last": 277.68,
       "previousClose": 278.39,
-      "change": -1.44,
-      "changePct": -0.52,
-      "lastTime": "2026-12-31T15:16:52.921-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -0.71,
+      "changePct": -0.26,
+      "lastTime": "2026-12-31T16:00:00.000-0500",
+      "lastTimeDate": "4:00 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "HD": {
       "symbol": "HD",
-      "last": 319.09,
+      "last": 319.86,
       "previousClose": 324.49,
-      "change": -5.4,
-      "changePct": -1.66,
-      "lastTime": "2026-12-31T15:16:51.234-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -4.63,
+      "changePct": -1.43,
+      "lastTime": "2026-12-31T16:10:00.000-0500",
+      "lastTimeDate": "4:10 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "HOOD": {
       "symbol": "HOOD",
-      "last": 70.01,
+      "last": 69.96,
       "previousClose": 70.28,
-      "change": -0.27,
-      "changePct": -0.39,
-      "lastTime": "2026-12-31T15:16:52.107-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -0.32,
+      "changePct": -0.46,
+      "lastTime": "2026-12-31T16:00:00.000-0500",
+      "lastTimeDate": "4:00 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "HROW": {
       "symbol": "HROW",
-      "last": 35.29,
+      "last": 35.54,
       "previousClose": 36.06,
-      "change": -0.78,
-      "changePct": -2.15,
-      "lastTime": "2026-12-31T15:16:36.360-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -0.52,
+      "changePct": -1.44,
+      "lastTime": "2026-12-31T16:00:00.000-0500",
+      "lastTimeDate": "4:00 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "MAGS": {
       "symbol": "MAGS",
-      "last": 65.38,
+      "last": 65.35,
       "previousClose": 65.69,
-      "change": -0.31,
-      "changePct": -0.48,
-      "lastTime": "2026-12-31T15:16:47.926-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -0.34,
+      "changePct": -0.52,
+      "lastTime": "2026-12-31T16:10:00.000-0500",
+      "lastTimeDate": "4:10 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "NCLD": {
       "symbol": "NCLD",
-      "last": 11.17,
+      "last": 11.13,
       "previousClose": 11.43,
-      "change": -0.26,
-      "changePct": -2.27,
-      "lastTime": "2026-12-31T15:15:21.569-0500",
-      "lastTimeDate": "3:15 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -0.3,
+      "changePct": -2.62,
+      "lastTime": "2026-12-31T16:15:00.000-0500",
+      "lastTimeDate": "4:15 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "NVDA": {
       "symbol": "NVDA",
-      "last": 134.91,
+      "last": 134.85,
       "previousClose": 136.67,
-      "change": -1.76,
-      "changePct": -1.29,
-      "lastTime": "2026-12-31T15:16:53.001-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -1.82,
+      "changePct": -1.33,
+      "lastTime": "2026-12-31T16:00:00.000-0500",
+      "lastTimeDate": "4:00 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "ORCL": {
       "symbol": "ORCL",
-      "last": 110.66,
+      "last": 111.04,
       "previousClose": 113.42,
-      "change": -2.77,
-      "changePct": -2.44,
-      "lastTime": "2026-12-31T15:16:51.500-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -2.38,
+      "changePct": -2.1,
+      "lastTime": "2026-12-31T16:10:00.000-0500",
+      "lastTimeDate": "4:10 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "QQQ": {
       "symbol": "QQQ",
-      "last": 662.39,
+      "last": 662.52,
       "previousClose": 669.63,
-      "change": -7.24,
-      "changePct": -1.08,
-      "lastTime": "2026-12-31T15:16:52.449-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -7.11,
+      "changePct": -1.06,
+      "lastTime": "2026-12-31T16:15:00.000-0500",
+      "lastTimeDate": "4:15 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "RCL": {
       "symbol": "RCL",
-      "last": 296.21,
+      "last": 297.06,
       "previousClose": 306.89,
-      "change": -10.68,
-      "changePct": -3.48,
-      "lastTime": "2026-12-31T15:16:48.619-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -9.83,
+      "changePct": -3.2,
+      "lastTime": "2026-12-31T16:10:00.000-0500",
+      "lastTimeDate": "4:10 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "SCHG": {
       "symbol": "SCHG",
       "last": 32.81,
       "previousClose": 33.16,
       "change": -0.35,
-      "changePct": -1.07,
-      "lastTime": "2026-12-31T15:16:51.374-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "changePct": -1.06,
+      "lastTime": "2026-12-31T16:10:00.000-0500",
+      "lastTimeDate": "4:10 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "SMH": {
       "symbol": "SMH",
-      "last": 431.06,
+      "last": 431.04,
       "previousClose": 437.14,
-      "change": -6.08,
-      "changePct": -1.39,
-      "lastTime": "2026-12-31T15:16:50.902-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -6.1,
+      "changePct": -1.4,
+      "lastTime": "2026-12-31T16:15:00.000-0500",
+      "lastTimeDate": "4:15 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "SOXX": {
       "symbol": "SOXX",
-      "last": 135.54,
+      "last": 135.67,
       "previousClose": 137.82,
-      "change": -2.28,
-      "changePct": -1.65,
-      "lastTime": "2026-12-31T15:16:49.969-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -2.15,
+      "changePct": -1.56,
+      "lastTime": "2026-12-31T16:15:00.000-0500",
+      "lastTimeDate": "4:15 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "SPY": {
       "symbol": "SPY",
-      "last": 722.88,
+      "last": 723.41,
       "previousClose": 729.61,
-      "change": -6.73,
-      "changePct": -0.92,
-      "lastTime": "2026-12-31T15:16:53.145-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -6.2,
+      "changePct": -0.85,
+      "lastTime": "2026-12-31T16:10:00.000-0500",
+      "lastTimeDate": "4:10 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "TSLA": {
       "symbol": "TSLA",
-      "last": 390.33,
+      "last": 389.99,
       "previousClose": 387.54,
-      "change": 2.79,
-      "changePct": 0.72,
-      "lastTime": "2026-12-31T15:16:52.753-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": 2.45,
+      "changePct": 0.63,
+      "lastTime": "2026-12-31T16:00:00.000-0500",
+      "lastTimeDate": "4:00 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "VOO": {
       "symbol": "VOO",
-      "last": 664.66,
+      "last": 665.01,
       "previousClose": 670.86,
-      "change": -6.21,
-      "changePct": -0.92,
-      "lastTime": "2026-12-31T15:16:50.461-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -5.85,
+      "changePct": -0.87,
+      "lastTime": "2026-12-31T16:10:00.000-0500",
+      "lastTimeDate": "4:10 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "VST": {
       "symbol": "VST",
-      "last": 139.53,
+      "last": 138.68,
       "previousClose": 142.48,
-      "change": -2.95,
-      "changePct": -2.07,
-      "lastTime": "2026-12-31T15:16:37.691-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -3.8,
+      "changePct": -2.67,
+      "lastTime": "2026-12-31T16:10:00.000-0500",
+      "lastTimeDate": "4:10 PM EST",
+      "marketStatus": "POST_MKT"
     },
     "WMT": {
       "symbol": "WMT",
-      "last": 123.12,
+      "last": 123.21,
       "previousClose": 123.3,
-      "change": -0.19,
-      "changePct": -0.15,
-      "lastTime": "2026-12-31T15:16:51.311-0500",
-      "lastTimeDate": "3:16 PM EST",
-      "marketStatus": "REG_MKT"
+      "change": -0.09,
+      "changePct": -0.07,
+      "lastTime": "2026-12-31T16:00:00.000-0500",
+      "lastTimeDate": "4:00 PM EST",
+      "marketStatus": "POST_MKT"
     }
   }
 }
